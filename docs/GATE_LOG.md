@@ -120,3 +120,30 @@ The test step failed while compiling: "No space left on device" (a parallel buil
 working copy filled the disk; the linker died with a bus error). No test ran in this gate, so
 M10's tests are **not** gated by this run. The gate script now builds without incremental
 caches (`CARGO_INCREMENTAL=0`), and the gate is repeated on a later commit that contains M10.
+
+## M10, M11 and M12 gate, commit 6ae52a9 (2026-12-17)
+
+Command: `bash scripts/gate.sh 6ae52a9` (clean worktree, `CARGO_INCREMENTAL=0`). All 11 steps PASS:
+
+```
+PASS  cargo fmt --check
+PASS  cargo clippy -D warnings
+PASS  cargo test
+PASS  cargo deny
+PASS  cargo audit
+PASS  cargo vet
+PASS  cargo geiger report
+PASS  fuzz smoke (60s per target)
+PASS  typescript type check
+PASS  UI CSP check
+PASS  release key set is not the test set
+```
+
+151 tests passed, 0 failed, including the 1 GiB transfer, the desktop command flow (calls and
+update status), the M11 call tests (frame round trip, tamper, rotation, wrong key), the M12
+release tests (4 of 9 rejected, 5 of 9 accepted, duplicate signer counted once, rollback,
+expired, tampered artifact, master keys sign only manifests and rotations, rotation), the
+ceremony end to end and a manifest over the DHT. The CSP step ran the Playwright browser test
+(UI rendering of injected strings, call loopback with frame encryption). The release-key step
+checked that a release build with the test master set fails. Fuzz smoke: 12 targets x 60 s,
+no crash. This gate covers M10, whose own gate (cd6b126) ran no tests.

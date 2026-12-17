@@ -74,7 +74,7 @@ Test names:
 | 28 | QR code is easy to scan | **FAIL**: invite links are about 3.4 KB, so the QR code is close to version 40 (desktop smoke screenshot). Fix in OQ-012 |
 | 29 | Scanning a QR code with the camera (rqrr) | UNIMPLEMENTED (OQ-029); a pasted link works |
 | 30 | Browser can chat (networking in the Worker) | UNIMPLEMENTED (OQ-027). The browser app creates and unlocks accounts and previews invites; network actions show a clear message |
-| 31 | PWA install and signed updates (service worker) | UNIMPLEMENTED until M12 (the manifest and icon are present) |
+| 31 | PWA install and signed updates (service worker) | UNIMPLEMENTED after M12 as well (OQ-036); the web manifest and icon are present |
 | 32 | Desktop on Linux | PASS (desktop smoke: onboarding, account creation, QR screen through real IPC) |
 | 33 | Desktop on Windows and macOS | not tested (no machines here) |
 | 34 | Group screen | PASS (desktop flow: create, receive, send); the screen itself is **not tested** in a running UI |

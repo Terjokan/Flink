@@ -51,3 +51,17 @@ See the "Results" section below. Known gaps:
   yet part of the reproducible build script (OQ-039).
 
 ## Results
+
+### 2026-12-17, commit d7a19e6, host mode
+
+Command: `CARGO_BUILD_JOBS=2 FLINK_REPRO_LOCAL=1 bash scripts/reproducible_build.sh`
+(Ubuntu 24.04 host, Rust 1.98.1, protoc 3.21.12, two `git archive` exports in two different
+temporary directories, 7 min 31 s and 7 min 18 s). Result: `REPRODUCIBLE: hashes match`.
+
+| Binary | SHA-256 | BLAKE3 |
+|---|---|---|
+| flink-node | `881546ce4a70cd495bd00c9b2f3c9503cd92370821d4ef07bca153f30b374e28` | `be6021bc77e2cee8dce963cff13557efcf638fc09cac2e402efa35cf8b640f17` |
+| ceremony | `2357e73f723196dd2970da919288335c24662579fe9bd5f406b4160816b06a16` | `0440ae8ff119c44f5f6840c6ee4a45a9295c2801f2a181fe8cdb1066690a6cd6` |
+
+Not compared: a build in the pinned container, a build on a second machine, the desktop app and
+the WASM bundle (OQ-039).

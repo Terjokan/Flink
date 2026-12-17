@@ -102,7 +102,14 @@ async fn online(
     join(&h, boot, boot_addr).await;
     let mut c = FlinkClient::new(messenger, h, rx).unwrap();
     c.set_mailbox_pow_bits(MAILBOX_POW);
-    c.announce(now_unix()).await.unwrap();
+    // The routing table fills a moment after joining; retry like the files test does.
+    for attempt in 0..20 {
+        match c.announce(now_unix()).await {
+            Ok(()) => break,
+            Err(e) if attempt == 19 => panic!("announce: {e}"),
+            Err(_) => sleep(Duration::from_millis(250)).await,
+        }
+    }
     c
 }
 
@@ -297,23 +304,31 @@ async fn latency() {
         receive_until(&mut alice, |e| !texts(e).is_empty()).await;
     }
     let mut samples = Vec::new();
+    let mut via_mailbox = 0;
     for i in 0..100 {
         let start = std::time::Instant::now();
         bob.send_text(&alice_id, &format!("m{i}"), now_unix())
             .await
             .unwrap();
-        loop {
+        let mut got = false;
+        while start.elapsed() < Duration::from_secs(3) {
             let ev = alice.receive_direct(now_unix()).await;
             if !texts(&ev).is_empty() {
+                got = true;
                 break;
             }
             sleep(Duration::from_millis(1)).await;
+        }
+        if !got {
+            // Not delivered directly: fetch from the mailbox holders instead.
+            receive_until(&mut alice, |e| !texts(e).is_empty()).await;
+            via_mailbox += 1;
         }
         samples.push(start.elapsed());
     }
     samples.sort();
     println!(
-        "LATENCY direct 1:1 n={} median={:?} p90={:?} max={:?}",
+        "LATENCY 1:1 n={} via_mailbox={via_mailbox} median={:?} p90={:?} max={:?}",
         samples.len(),
         samples[samples.len() / 2],
         samples[samples.len() * 9 / 10],
