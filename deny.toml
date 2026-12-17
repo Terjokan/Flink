@@ -1,0 +1,53 @@
+# cargo-deny policy for Flink. See docs/DEPENDENCIES.md.
+[graph]
+all-features = false
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = []
+
+[licenses]
+version = 2
+confidence-threshold = 0.93
+# Only licences compatible with AGPL-3.0 (spec section 3), plus our own AGPL code.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "MPL-2.0",
+    "AGPL-3.0-only",
+]
+
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = [
+    # Unofficial 2019 crate with the same name as Signal's protocol crate (typosquat risk).
+    { name = "libsignal-protocol", version = "<0.1.0" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-git = [
+    "https://github.com/signalapp/libsignal",
+    "https://github.com/signalapp/SparsePostQuantumRatchet.git",
+    "https://github.com/signalapp/SparsePostQuantumRatchet",
+]
+
+# Narrow exceptions, one crate each (docs/DECISIONS.md D-013). Both licences are permissive and
+# AGPL-compatible; both crates are used at build time only.
+[[licenses.exceptions]]
+crate = "unicode-ident"
+allow = ["Unicode-3.0"]
+
+[[licenses.exceptions]]
+crate = "foldhash"
+allow = ["Zlib"]

@@ -1,0 +1,13 @@
+/target
+**/node_modules
+/ui/dist
+/apps/web/pkg
+/fuzz/target
+/fuzz/Cargo.lock.bak
+/fuzz/corpus
+/fuzz/artifacts
+/vendor
+*.secret
+target-*.txt
+target-*.toml
+target-*.sha256

@@ -1,0 +1,90 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/flink-types",
+    "crates/flink-crypto",
+    "crates/flink-store",
+    "crates/flink-net",
+    "crates/flink-mailbox",
+    "crates/flink-registry",
+    "crates/flink-chat",
+    "crates/flink-update",
+    "crates/flink-core",
+    "crates/flink-node",
+    "tools/ceremony",
+    "sim",
+]
+default-members = [
+    "crates/flink-types",
+    "crates/flink-crypto",
+    "crates/flink-store",
+    "crates/flink-net",
+    "crates/flink-mailbox",
+    "crates/flink-registry",
+    "crates/flink-chat",
+    "crates/flink-update",
+    "crates/flink-core",
+    "crates/flink-node",
+    "tools/ceremony",
+    "sim",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98.1"
+# Matches the SPDX identifier of the pinned libsignal release (v0.109.3: "AGPL-3.0-only").
+license = "AGPL-3.0-only"
+publish = false
+repository = "https://github.com/terjokan/flink"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Noise lints that do not catch bugs; see docs/DECISIONS.md D-012.
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+dbg_macro = "deny"
+todo = "warn"
+
+[workspace.dependencies]
+# Own crates
+flink-types = { path = "crates/flink-types" }
+flink-crypto = { path = "crates/flink-crypto" }
+flink-store = { path = "crates/flink-store" }
+flink-net = { path = "crates/flink-net" }
+flink-mailbox = { path = "crates/flink-mailbox" }
+flink-registry = { path = "crates/flink-registry" }
+flink-chat = { path = "crates/flink-chat" }
+flink-update = { path = "crates/flink-update" }
+flink-core = { path = "crates/flink-core" }
+
+# Wire format
+prost = { version = "=0.14.6", default-features = false, features = ["std", "derive"] }
+prost-build = "=0.14.6"
+
+# Testing
+proptest = "=1.12.0"
+
+# Errors and logging
+thiserror = "=2.0.21"
+tracing = "=0.1.45"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+overflow-checks = true
+debug = false
+strip = "symbols"
+panic = "abort"
+
+[profile.dev.package.argon2]
+opt-level = 2
+
+[profile.test.package.argon2]
+opt-level = 2
