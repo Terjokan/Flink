@@ -255,3 +255,68 @@ async fn scenario() {
     let ev = receive_until(&mut bob, |e| !texts(e).is_empty()).await;
     assert_eq!(texts(&ev), vec!["back online".to_string()]);
 }
+
+/// Performance (spec section 10): local 1:1 message latency, both devices online on localhost.
+/// Measures send (encrypt, pad, direct stream) until the recipient has decrypted and stored the
+/// message. Run explicitly: `cargo test --release -p flink-core --test e2e -- --ignored latency`.
+#[test]
+#[ignore = "measurement, run on demand"]
+fn latency_direct_messages() {
+    let t = std::thread::Builder::new()
+        .stack_size(flink_core::STACK_SIZE)
+        .spawn(|| flink_core::create_runtime().unwrap().block_on(latency()))
+        .unwrap();
+    t.join().unwrap();
+}
+
+async fn latency() {
+    let (_nodes, boot, boot_addr) = holders().await;
+    let (mut alice, _) = Box::pin(account("LatA", boot, &boot_addr)).await;
+    let (mut bob, _) = Box::pin(account("LatB", boot, &boot_addr)).await;
+    let alice_id = alice.messenger().account_id();
+    let bob_id = bob.messenger().account_id();
+    let link = encode_invite_link(&alice.messenger_mut().create_invite().await.unwrap());
+    bob.add_contact_from_link(&link, now_unix()).await.unwrap();
+    receive_until(&mut alice, |e| {
+        e.iter()
+            .any(|x| matches!(x, ChatEvent::ContactRequest { .. }))
+    })
+    .await;
+    alice.accept_contact(&bob_id, now_unix()).await.unwrap();
+    receive_until(&mut bob, |e| {
+        e.contains(&ChatEvent::ContactReady {
+            account_id: alice_id,
+        })
+    })
+    .await;
+    // Warm-up: the first messages finish session set-up.
+    for i in 0..3 {
+        bob.send_text(&alice_id, &format!("warm {i}"), now_unix())
+            .await
+            .unwrap();
+        receive_until(&mut alice, |e| !texts(e).is_empty()).await;
+    }
+    let mut samples = Vec::new();
+    for i in 0..100 {
+        let start = std::time::Instant::now();
+        bob.send_text(&alice_id, &format!("m{i}"), now_unix())
+            .await
+            .unwrap();
+        loop {
+            let ev = alice.receive_direct(now_unix()).await;
+            if !texts(&ev).is_empty() {
+                break;
+            }
+            sleep(Duration::from_millis(1)).await;
+        }
+        samples.push(start.elapsed());
+    }
+    samples.sort();
+    println!(
+        "LATENCY direct 1:1 n={} median={:?} p90={:?} max={:?}",
+        samples.len(),
+        samples[samples.len() / 2],
+        samples[samples.len() * 9 / 10],
+        samples[samples.len() - 1]
+    );
+}

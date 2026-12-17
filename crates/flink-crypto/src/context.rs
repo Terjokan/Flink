@@ -49,11 +49,16 @@ pub enum Context {
     BlobPow,
     MasterEd25519Seed,
     MasterMlDsaSeed,
+    DeviceCertificateRef,
+    PrekeyRecordKey,
+    GroupStateRef,
+    ContactRequestPow,
+    ContactRequestDigest,
 }
 
 impl Context {
     /// Every context, for the uniqueness test.
-    pub const ALL: [Context; 47] = [
+    pub const ALL: [Context; 52] = [
         Self::AccountEd25519Seed,
         Self::AccountMlDsaSeed,
         Self::DeviceEd25519Seed,
@@ -101,6 +106,11 @@ impl Context {
         Self::BlobPow,
         Self::MasterEd25519Seed,
         Self::MasterMlDsaSeed,
+        Self::DeviceCertificateRef,
+        Self::PrekeyRecordKey,
+        Self::GroupStateRef,
+        Self::ContactRequestPow,
+        Self::ContactRequestDigest,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -152,6 +162,11 @@ impl Context {
             Self::BlobPow => "flink/v1/blob-pow",
             Self::MasterEd25519Seed => "flink/v1/master-ed25519-seed",
             Self::MasterMlDsaSeed => "flink/v1/master-ml-dsa-65-seed",
+            Self::DeviceCertificateRef => "flink/v1/device-certificate-ref",
+            Self::PrekeyRecordKey => "flink/v1/prekey-record-key",
+            Self::GroupStateRef => "flink/v1/group-state-ref",
+            Self::ContactRequestPow => "flink/v1/contact-request-pow",
+            Self::ContactRequestDigest => "flink/v1/contact-request-digest",
         }
     }
 

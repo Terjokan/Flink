@@ -1,7 +1,7 @@
 syntax = "proto3";
 package flink.v1;
 
-// Version handshake on /flink/<v>/handshake. The responder signs the whole transcript with its
+// Version handshake, carried as an RPC on /flink/<v>/rpc (D-024). The responder signs the whole transcript with its
 // libp2p identity key, so the initiator detects a man in the middle who removed versions from
 // either offer (downgrade).
 message HandshakeHello {
@@ -31,7 +31,7 @@ message HandshakeReply {
   bytes signature = 5;
 }
 
-// Request on /flink/<v>/direct: a sealed envelope delivered straight to an online device.
+// Direct delivery request, carried as an RPC on /flink/<v>/rpc (D-024): a sealed envelope delivered straight to an online device.
 message DirectDelivery {
   // Padded envelope frame.
   bytes frame = 1;

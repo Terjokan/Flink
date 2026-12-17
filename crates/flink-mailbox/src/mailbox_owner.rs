@@ -117,10 +117,10 @@ pub fn create_envelope_frame(
         Some(bits) => {
             let subject = [
                 mailbox_id.as_slice(),
-                &blake3_hash(Context::MailboxPow, &sealed),
+                &blake3_hash(Context::ContactRequestDigest, &sealed),
             ]
             .concat();
-            pow_solve(Context::MailboxPow, &subject, bits)
+            pow_solve(Context::ContactRequestPow, &subject, bits)
         }
         None => Vec::new(),
     };

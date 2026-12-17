@@ -37,7 +37,7 @@ fn group_token(group_secret: &[u8], device_id: &[u8]) -> Result<[u8; 32], ChatEr
 }
 
 fn state_hash(obj: &pb::SignedObject) -> [u8; 32] {
-    blake3_hash(Context::GroupState, &obj.body)
+    blake3_hash(Context::GroupStateRef, &obj.body)
 }
 
 fn parse_state(rec: &pb::GroupRecord) -> Result<pb::GroupState, ChatError> {
@@ -246,8 +246,9 @@ impl<S: Store> Messenger<S> {
         self.publish_group_state(state, Some(prev), now).await
     }
 
-    /// Signs and stores a new state and sends it to every member device: contacts through their
-    /// contact mailboxes, other members through the previous epoch's group mailboxes.
+    /// Signs and stores a new state and sends it to every member device: own devices and
+    /// accepted contacts through their device mailboxes, other members through the previous
+    /// epoch's group mailboxes.
     async fn publish_group_state(
         &mut self,
         state: pb::GroupState,

@@ -60,7 +60,7 @@ pub(crate) fn device_address(d: &pb::DeviceRecord) -> Result<ProtocolAddress, Ch
 /// DHT key under which a device publishes its signed prekeys.
 pub fn prekey_record_key(account_id: &[u8; 32], device_id: &[u8]) -> [u8; 32] {
     blake3_hash(
-        Context::PrekeyBundle,
+        Context::PrekeyRecordKey,
         &[account_id.as_slice(), device_id].concat(),
     )
 }

@@ -49,7 +49,7 @@ message StorageProbe {
 }
 
 message StorageProbeReply {
-  // BLAKE3 keyed with the challenge over the stored envelope.
+  // BLAKE3 in derive-key mode with flink/v1/storage-proof over challenge || stored envelope.
   bytes proof = 1;
   uint32 availability_level = 2;
 }

@@ -74,6 +74,7 @@ crate owners with the project's maintainers. Versions are pinned exactly in `Car
 | cargo-geiger | 0.14.0 | 2026-12-17 | unsafe report |
 | cargo-auditable | 0.7.8 | 2026-12-17 | dependency list embedded in release binaries |
 | wasm-bindgen-cli | 0.2.108 | 2026-12-17 | generates the JS glue for the browser core (must equal the wasm-bindgen crate version) |
+| b3sum | 1.8.9 (crates.io, BLAKE3-team/BLAKE3, CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception, published 2026-12-01) | 2026-12-17 | BLAKE3 hashes of release artifacts in scripts/reproducible_build.sh (build tool, not linked into Flink) |
 | Playwright + Chromium | preinstalled in the build container | 2026-12-17 | browser test of the web UI (scripts/ui_browser_test.mjs); not a project dependency |
 | protoc | 3.21.12 (Ubuntu 24.04 package) | 2026-12-17 | needed by libsignal's prost-build step |
 | coturn | deployment only | - | TURN server, not part of the code base |

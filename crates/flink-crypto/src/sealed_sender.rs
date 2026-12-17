@@ -25,7 +25,10 @@ pub struct SenderContext<'a> {
 
 /// Hash by which a known device certificate is referenced.
 pub fn device_certificate_ref(certificate: &pb::SignedObject) -> [u8; 32] {
-    blake3_hash(Context::DeviceCertificate, &encode_canonical(certificate))
+    blake3_hash(
+        Context::DeviceCertificateRef,
+        &encode_canonical(certificate),
+    )
 }
 
 /// The sender as the recipient learns it.

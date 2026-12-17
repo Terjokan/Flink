@@ -176,10 +176,15 @@ impl MailboxHolder {
             }
             let subject = [
                 mailbox_id.as_slice(),
-                &flink_crypto::blake3_hash(Context::MailboxPow, &env.sealed),
+                &flink_crypto::blake3_hash(Context::ContactRequestDigest, &env.sealed),
             ]
             .concat();
-            if !pow_valid(Context::MailboxPow, &subject, &env.pow_nonce, contact_pow) {
+            if !pow_valid(
+                Context::ContactRequestPow,
+                &subject,
+                &env.pow_nonce,
+                contact_pow,
+            ) {
                 return Err(MailboxError::ProofOfWork);
             }
             if mb.contact_hour != now_hour {
