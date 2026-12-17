@@ -106,6 +106,9 @@ export function chatScreen(id: string, name: string, group: boolean): Screen {
   return {
     async render(app: App) {
       const messages = await app.core.call("history", { id });
+      // A small hint until the safety code was compared; never a blocking dialog (spec section 4).
+      const contact = group ? undefined : (await app.core.call("contacts", {})).find((c) => c.id === id);
+      const unverified = contact !== undefined && !contact.verified;
       const time = new Intl.DateTimeFormat(lang(), { dateStyle: "short", timeStyle: "short" });
       const list = h("ol", { attrs: { class: "messages", "aria-label": t("chat.messages"), "aria-live": "polite" } });
       for (const m of messages) {
@@ -135,7 +138,9 @@ export function chatScreen(id: string, name: string, group: boolean): Screen {
       input.addEventListener("keydown", (ev) => {
         if (ev.key === "Enter" && !ev.shiftKey) void send(ev);
       });
-      const picker = h("input", { attrs: { type: "file", "aria-label": t("chat.file_label") } });
+      // The native file control is hidden; a normal button opens it.
+      const picker = h("input", { attrs: { type: "file", class: "visually-hidden", tabindex: "-1", "aria-hidden": "true" } });
+      const attach = h("button", { attrs: { type: "button", class: "secondary", "aria-label": t("chat.file_label") }, on: { click: () => picker.click() } }, t("action.attach"));
       picker.addEventListener("change", () => {
         void (async () => {
           const f = picker.files?.[0];
@@ -166,8 +171,9 @@ export function chatScreen(id: string, name: string, group: boolean): Screen {
           h("button", { attrs: { type: "button", class: "secondary" }, on: { click: () => app.show(safetyScreen(id, name)) } }, t("action.safety_code")),
           app.status.network ? h("button", { attrs: { type: "button", class: "secondary" }, on: { click: () => app.show(callScreen(id, name, null)) } }, t("action.call")) : null,
         ),
+        unverified ? h("p", { attrs: { class: "hint" } }, t("chat.unverified", { name })) : null,
         messages.length ? list : h("p", { attrs: { class: "empty" } }, t("chat.empty")),
-        h("form", { attrs: { class: "composer" }, on: { submit: (ev) => void send(ev) } }, input, h("button", { attrs: { type: "submit", class: "primary" } }, t("action.send")), group ? null : picker),
+        h("form", { attrs: { class: "composer" }, on: { submit: (ev) => void send(ev) } }, input, h("button", { attrs: { type: "submit", class: "primary" } }, t("action.send")), group ? null : attach, group ? null : picker),
       );
     },
     onEvents(app: App) {

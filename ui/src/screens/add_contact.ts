@@ -11,16 +11,22 @@ export function addContactScreen(): Screen {
       const link = h("textarea", { attrs: { rows: "4", spellcheck: "false", autocomplete: "off" } });
       const preview = h("p", { attrs: { class: "preview", "aria-live": "polite" } });
       const send = h("button", { attrs: { type: "submit", class: "primary", disabled: true } }, t("action.send_request"));
+      // Only the answer to the newest input counts: typing sends one check per change, and an
+      // older answer must not overwrite a newer one.
+      let latest = 0;
       link.addEventListener("input", () => {
         void (async () => {
+          const mine = ++latest;
           send.disabled = true;
           preview.textContent = "";
           if (!link.value.trim()) return;
           try {
             const p = await app.core.call("preview_invite", { link: link.value });
+            if (mine !== latest) return;
             preview.textContent = t("add.preview", { name: p.name });
             send.disabled = false;
           } catch (e) {
+            if (mine !== latest) return;
             preview.textContent = t("error.bad_invite");
           }
         })();

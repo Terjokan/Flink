@@ -1,9 +1,10 @@
 //! flink-node: run a relay or full node. Usage:
 //!   flink-node [--relay] [--quota-mib N] [--blob-dir DIR --blob-quota-mib N]
-//!              [--publish-manifest FILE] <listen multiaddr>...
+//!              [--publish-manifest FILE] [--bootstrap MULTIADDR/p2p/ID]... <listen multiaddr>...
 //! With --blob-dir the node also holds encrypted file chunks (14 days at most).
 //! --publish-manifest puts a signed manifest (ceremony output) into the DHT after start; it
 //! is refused unless it verifies 5-of-9 against the set pinned in this build.
+//! --bootstrap joins an existing network through that node (may be given several times).
 #![forbid(unsafe_code)]
 
 use flink_net::{Multiaddr, NetConfig, identity};
@@ -16,6 +17,7 @@ async fn main() {
     let mut blob_quota: u64 = 4 * 1024 * 1024 * 1024;
     let mut listen: Vec<Multiaddr> = Vec::new();
     let mut manifest: Option<Vec<u8>> = None;
+    let mut bootstrap: Vec<(flink_net::PeerId, Multiaddr)> = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -37,6 +39,13 @@ async fn main() {
                     std::process::exit(2);
                 }
                 manifest = Some(bytes);
+            }
+            "--bootstrap" => {
+                let Some(entry) = args.next().and_then(|v| parse_bootstrap(&v)) else {
+                    eprintln!("--bootstrap needs a multiaddr ending in /p2p/<peer id>");
+                    std::process::exit(2);
+                };
+                bootstrap.push(entry);
             }
             "--blob-dir" => blob_dir = args.next().map(Into::into),
             "--blob-quota-mib" => {
@@ -75,6 +84,7 @@ async fn main() {
     match started {
         Ok(node) => {
             println!("flink-node {} running", node.handle.peer_id());
+            join_network(&node.handle, bootstrap).await;
             if let Some(bytes) = manifest {
                 // Peers join over time; the record is put again so it reaches them.
                 let handle = node.handle.clone();
@@ -106,5 +116,37 @@ fn check_manifest(bytes: &[u8]) -> Result<(), String> {
     match flink_update::verify_master_signed(&set, &signed).map_err(|e| e.to_string())? {
         flink_update::MasterObject::Manifest(_) => Ok(()),
         flink_update::MasterObject::Rotation(_) => Err("a rotation, not a manifest".into()),
+    }
+}
+
+/// A bootstrap address must name the node: `/ip4/.../tcp/.../p2p/<peer id>`.
+fn parse_bootstrap(arg: &str) -> Option<(flink_net::PeerId, Multiaddr)> {
+    let addr: Multiaddr = arg.parse().ok()?;
+    let peer = addr.iter().find_map(|p| match p {
+        flink_net::Protocol::P2p(id) => Some(id),
+        _ => None,
+    })?;
+    Some((peer, addr))
+}
+
+/// Joins an existing network through the given nodes, then fills the routing table.
+async fn join_network(handle: &flink_net::NodeHandle, nodes: Vec<(flink_net::PeerId, Multiaddr)>) {
+    if nodes.is_empty() {
+        return;
+    }
+    for (peer, addr) in nodes {
+        let _ = handle.add_peer(peer, addr.clone()).await;
+        match handle.dial(addr).await {
+            Ok(()) => {
+                let _ = handle.handshake(peer).await;
+            }
+            Err(e) => eprintln!("bootstrap node {peer} not reachable: {e}"),
+        }
+    }
+    if tokio::time::timeout(std::time::Duration::from_secs(20), handle.bootstrap())
+        .await
+        .is_err()
+    {
+        eprintln!("bootstrap timed out");
     }
 }

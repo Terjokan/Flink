@@ -18,6 +18,9 @@ export function nameScreen(): Screen {
       const pass2 = h("input", { attrs: { type: "password", autocomplete: "new-password" } });
       const web = app.status.platform === "web";
       const advanced = h("details", null, h("summary", null, t("onboarding.passphrase_optional")), field("pass", t("field.passphrase"), pass), field("pass2", t("field.passphrase_repeat"), pass2));
+      // Restoring an account: the recovery code shown once in the settings of the old device.
+      const recovery = h("textarea", { attrs: { rows: "3", spellcheck: "false", autocomplete: "off" } });
+      const restore = h("details", null, h("summary", null, t("onboarding.restore")), field("recovery", t("onboarding.restore_label"), recovery, t("onboarding.restore_hint")));
       const submit = async (ev: Event): Promise<void> => {
         ev.preventDefault();
         if (name.value.trim().length === 0) return app.say(t("onboarding.name_missing"));
@@ -25,9 +28,11 @@ export function nameScreen(): Screen {
         if (pass.value !== pass2.value) return app.say(t("onboarding.passphrase_mismatch"));
         app.say(t("onboarding.creating"));
         try {
-          await app.core.call("create_account", { name: name.value.trim(), passphrase: pass.value });
+          await app.core.call("create_account", { name: name.value.trim(), passphrase: pass.value, recovery: recovery.value.trim() });
           app.status.account = true;
           app.status.locked = false;
+          // The desktop core is online once the account is open; the browser has no network yet.
+          app.status.network = !web;
           app.say("");
           app.show(qrScreen());
         } catch (e) {
@@ -46,6 +51,7 @@ export function nameScreen(): Screen {
           web ? field("pass", t("field.passphrase"), pass, t("onboarding.passphrase_hint")) : null,
           web ? field("pass2", t("field.passphrase_repeat"), pass2) : null,
           web ? null : advanced,
+          restore,
           h("button", { attrs: { type: "submit", class: "primary" } }, t("action.continue")),
         ),
       );
@@ -109,7 +115,7 @@ export function startScreen(): Screen {
         null,
         screenHeader(t("start.title")),
         h("p", null, t("start.intro")),
-        app.status.network ? null : h("p", { attrs: { class: "notice" } }, t("start.no_network")),
+        app.status.platform === "web" ? h("p", { attrs: { class: "notice" } }, t("start.no_network")) : null,
         h("button", { attrs: { type: "button", class: "primary" }, on: { click: () => app.show(addContactScreen()) } }, t("action.add_contact")),
         h("button", { attrs: { type: "button", class: "secondary" }, on: { click: () => app.show(homeScreen()) } }, t("action.later")),
       );
@@ -127,6 +133,7 @@ export function unlockScreen(): Screen {
         try {
           await app.core.call("unlock", { passphrase: pass.value });
           app.status.locked = false;
+          app.status.network = app.status.platform !== "web";
           await applyPrefs(app);
           app.say("");
           app.show(homeScreen());

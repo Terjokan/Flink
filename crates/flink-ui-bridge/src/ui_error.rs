@@ -9,6 +9,7 @@ pub enum UiError {
     NotAllowed,
     TooLarge,
     NotFound,
+    BadRecoveryCode,
     Failed,
 }
 
@@ -21,6 +22,7 @@ impl UiError {
             Self::NotAllowed => "not_allowed",
             Self::TooLarge => "too_large",
             Self::NotFound => "not_found",
+            Self::BadRecoveryCode => "bad_recovery_code",
             Self::Failed => "failed",
         }
     }
@@ -34,6 +36,7 @@ impl From<ChatError> for UiError {
             ChatError::UnknownContact => Self::NotFound,
             ChatError::TooLong => Self::TooLarge,
             ChatError::NotAllowed => Self::NotAllowed,
+            ChatError::BadRecoveryCode => Self::BadRecoveryCode,
             _ => Self::Failed,
         }
     }

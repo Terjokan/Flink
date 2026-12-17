@@ -255,9 +255,20 @@ impl Host {
 
     /// Creates the database key (OS keychain, plus the passphrase if one is given), the
     /// account and the network node.
-    pub async fn create(&mut self, name: &str, passphrase: &str) -> Result<(), UiError> {
+    pub async fn create(
+        &mut self,
+        name: &str,
+        passphrase: &str,
+        recovery: Option<&str>,
+    ) -> Result<(), UiError> {
         if self.has_account() {
             return Err(UiError::NotAllowed);
+        }
+        // Check the recovery code before anything is created, so a typo leaves nothing behind.
+        if let Some(code) = recovery
+            && flink_crypto::decode_recovery_code(code).is_err()
+        {
+            return Err(UiError::BadRecoveryCode);
         }
         std::fs::create_dir_all(&self.data).map_err(|_| UiError::Failed)?;
         let pass = (!passphrase.is_empty()).then_some(passphrase);
@@ -283,7 +294,11 @@ impl Host {
         let store = SqlStore::open(&self.data.join(DB_FILE), &key).map_err(store_err)?;
         let keypair = node_key(&store).await?;
         let peer = keypair.public().to_peer_id().to_string();
-        let messenger = Box::pin(Messenger::create(store, name, &peer, now_unix())).await?;
+        let messenger = match recovery {
+            Some(code) => Box::pin(Messenger::restore(store, code, name, &peer, now_unix())).await,
+            None => Box::pin(Messenger::create(store, name, &peer, now_unix())).await,
+        }
+        .map_err(UiError::from)?;
         Box::pin(self.start(messenger, keypair)).await
     }
 

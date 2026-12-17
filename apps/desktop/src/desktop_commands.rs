@@ -62,7 +62,13 @@ pub async fn dispatch(d: &mut Host, cmd: &str, req: &Value) -> Result<Value, UiE
             })
         }
         "create_account" => {
-            Box::pin(d.create(req_str(req, "name")?, req_str(req, "passphrase")?)).await?;
+            // Optional: restore the account from its recovery code instead of a new one.
+            let recovery = req
+                .get("recovery")
+                .and_then(Value::as_str)
+                .filter(|r| !r.trim().is_empty());
+            Box::pin(d.create(req_str(req, "name")?, req_str(req, "passphrase")?, recovery))
+                .await?;
             session_call(d, "profile", req).await
         }
         "unlock" => {

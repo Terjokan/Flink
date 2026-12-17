@@ -2,7 +2,7 @@
 
 Flink, milestones M0 to M13 of the specification, worked through in order in one run.
 This report is short by design; the details are in docs/GATE_LOG.md (every gate, verbatim),
-docs/DECISIONS.md (D-001 to D-058) and docs/OPEN_QUESTIONS.md (OQ-001 to OQ-047).
+docs/DECISIONS.md (D-001 to D-059) and docs/OPEN_QUESTIONS.md (OQ-001 to OQ-049).
 
 **Publication.** The GitHub remote is public; operating rule 10 says to keep the repository
 private, so nothing was pushed during the run (OQ-025). After the run the owner chose to push
@@ -53,7 +53,7 @@ worktree of the commit.
 
 ## 3. Open questions
 
-All 47 entries are in docs/OPEN_QUESTIONS.md. The ones that block a release:
+All 49 entries are in docs/OPEN_QUESTIONS.md. The ones that block a release:
 OQ-004/OQ-038 (no master key ceremony), OQ-027 (browser networking),
 OQ-036 (update download, mirrors, PWA), OQ-041 (mailbox rotation, contacts become unreachable
 after 44 days), OQ-043 (device linking in the apps), OQ-044 (registry in the apps),
@@ -113,3 +113,12 @@ targets ran 1,801 s, **no crash, no timeout, no out-of-memory**:
 Two builds of commit d7a19e6 (`flink-node`, `ceremony`) in two directories on the host
 (`FLINK_REPRO_LOCAL=1`): identical SHA-256 and BLAKE3 (docs/REPRODUCIBLE_BUILD.md). Not done in
 the pinned container, and the desktop and WASM artifacts are not covered (OQ-039).
+
+## 6. Live check after the run
+
+The release desktop app was used by hand against local nodes and a second account
+(docs/UI_CHECKLIST.md, "Live check"). Account creation, contacts, chat both ways, safety
+codes, restart and unlock, settings, German, groups and the new restore from the recovery code
+work. Eleven problems were found and fixed, among them a wrong "browser" notice on the desktop,
+a missing call button, a missing restore flow, and `flink-node` not being able to join other
+nodes. Calls still do not work in the Linux desktop app (OQ-033).

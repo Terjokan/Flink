@@ -21,6 +21,8 @@ pub enum ChatError {
     /// envelope). Keep the envelope and process it again later.
     #[error("waiting for keys")]
     NotYet,
+    #[error("invalid recovery code")]
+    BadRecoveryCode,
 }
 
 impl From<flink_crypto::CryptoError> for ChatError {

@@ -117,7 +117,7 @@ export interface UpdateStatus {
 // One entry per command: request fields and the answer type.
 export interface Commands {
   status: [{}, Status];
-  create_account: [{ name: string; passphrase: string }, Profile];
+  create_account: [{ name: string; passphrase: string; recovery?: string }, Profile];
   unlock: [{ passphrase: string }, Profile];
   profile: [{}, Profile];
   invite_qr: [{}, Qr];
@@ -164,6 +164,7 @@ export const ERROR_CODES = [
   "not_allowed",
   "too_large",
   "not_found",
+  "bad_recovery_code",
   "failed",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];

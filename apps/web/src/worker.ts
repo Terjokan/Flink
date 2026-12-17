@@ -58,7 +58,7 @@ async function answer(cmd: string, req: Record<string, unknown>): Promise<unknow
       return JSON.parse(status_without_core((await loadSnapshot()) !== undefined));
     case "create_account":
       if (core || (await loadSnapshot())) throw "not_allowed";
-      core = await WebCore.create(str(req, "passphrase"), str(req, "name"));
+      core = await WebCore.create(str(req, "passphrase"), str(req, "name"), typeof req["recovery"] === "string" ? req["recovery"] : "");
       return JSON.parse(await core.call("profile", "{}"));
     case "unlock": {
       const snapshot = await loadSnapshot();

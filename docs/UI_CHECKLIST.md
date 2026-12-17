@@ -78,3 +78,35 @@ Test names:
 | 32 | Desktop on Linux | PASS (desktop smoke: onboarding, account creation, QR screen through real IPC) |
 | 33 | Desktop on Windows and macOS | not tested (no machines here) |
 | 34 | Group screen | PASS (desktop flow: create, receive, send); the screen itself is **not tested** in a running UI |
+
+## Live check, 2026-12-17 (after M13)
+
+The release desktop app was driven by hand under Xvfb (Linux, WebKitGTK) against local
+`flink-node`s, with `flink-cli` as the other person. Screens were checked by screenshot.
+
+Worked: create an account (name and passphrase), QR screen, add a contact by invite link (name
+preview), contact request and acceptance, messages both ways (HTML in a message shown as plain
+text), safety code (same 60 digits on both sides) and marking it checked, unlock after restart
+(wrong passphrase refused with a clear message; contacts, verification and history kept),
+message received while restarting, settings (language switch to German, retention, recovery
+code, update line), group creation and a group message, restore from the recovery code (a typo
+refused; the restored account has the same keys), three nodes forming one network.
+
+Found and fixed in this check:
+- the desktop start screen said "In the browser, Flink cannot connect to the network yet";
+- the call button was missing after creating an account (until a restart);
+- the safety-code hint showed a literal `{name}`;
+- an older invite preview could overwrite a newer one while typing;
+- status messages never went away; they now clear after 8 s (errors after 20 s);
+- the last settings line was hidden under the status bar;
+- the native "Choose File" control is now an "Attach a file" button; group member list and
+  opened sections are spaced and framed like the rest;
+- unverified contacts now get a small hint in the chat (spec section 4);
+- restoring from the recovery code did not exist (D-059);
+- `flink-node` could not join other nodes (`--bootstrap` added);
+- the restore screen first rendered blank because of an attribute outside the allow list;
+  `scripts/check_csp.mjs` now checks every attribute used in the UI code.
+
+Still open: calls do not work in the Linux desktop app (OQ-033, refused with a clear message);
+the safety and recovery codes have no QR codes (OQ-048); no unread marker (OQ-049); the invite
+QR code is too dense (OQ-012); file attachment was not tried by hand (OQ-049).

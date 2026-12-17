@@ -25,7 +25,7 @@ export function safetyScreen(id: string, name: string): Screen {
         h("p", null, t("safety.intro", { name })),
         h("p", { attrs: { class: "safety-code", "aria-label": t("safety.code_label") } }, ...groups.map((g) => h("span", null, g))),
         h("button", { attrs: { type: "button", class: "primary" }, on: { click: () => void verify() } }, t("action.codes_match")),
-        h("p", { attrs: { class: "hint" } }, t("safety.mismatch")),
+        h("p", { attrs: { class: "hint" } }, t("safety.mismatch", { name })),
       );
     },
   };

@@ -119,6 +119,22 @@ const tsFiles = [...walk("ui"), ...walk("apps/web/src")].filter((f) => extname(f
 for (const f of htmlFiles) checkHtml(f);
 for (const f of tsFiles) checkTs(f);
 
+// Every attribute set through h() must be on dom.ts's allow list: h() throws on any other,
+// which would leave a screen blank at run time.
+if (existsSync("ui/src/dom.ts")) {
+  const dom = readFileSync("ui/src/dom.ts", "utf8");
+  const list = dom.slice(dom.indexOf("SAFE_ATTRS"), dom.indexOf("]);", dom.indexOf("SAFE_ATTRS")));
+  const safe = new Set([...list.matchAll(/"([\w-]+)"/g)].map((m) => m[1]));
+  for (const f of tsFiles.filter((x) => x.startsWith("ui/"))) {
+    const src = readFileSync(f, "utf8");
+    for (const m of src.matchAll(/attrs:\s*\{([^}]*)\}/g)) {
+      for (const k of m[1].matchAll(/(?:^|,)\s*"?([\w-]+)"?\s*:/g)) {
+        if (!safe.has(k[1])) fail(f, `attribute "${k[1]}" is not in SAFE_ATTRS (h() would throw)`);
+      }
+    }
+  }
+}
+
 const tauriConf = "apps/desktop/tauri.conf.json";
 if (existsSync(tauriConf)) {
   const conf = JSON.parse(readFileSync(tauriConf, "utf8"));

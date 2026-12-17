@@ -344,3 +344,52 @@ fn call_signalling_and_frame_keys() {
     );
     assert!(receive(&mut h, &mut bob).iter().any(|e| matches!(e, ChatEvent::Call { signal, .. } if matches!(signal.kind, Some(pb::call_signal::Kind::Hangup(true))))));
 }
+
+/// Restoring from the recovery code gives back the same account (keys, account id, and so the
+/// same safety codes), on a new device; a code with a typo is refused.
+#[test]
+fn restore_from_recovery_code() {
+    let original = block_on(Messenger::create(
+        store(&format!("r{}", rand_suffix())),
+        "Erin",
+        "",
+        NOW,
+    ))
+    .unwrap();
+    let code = original.recovery_code().unwrap();
+    let restored = block_on(Messenger::restore(
+        store(&format!("r{}", rand_suffix())),
+        &code,
+        "Erin again",
+        "",
+        NOW + 100,
+    ))
+    .unwrap();
+    assert_eq!(restored.account_id(), original.account_id());
+    assert_eq!(restored.recovery_code().unwrap().as_str(), code.as_str());
+    // Extra spaces and lower case are fine; a changed character is not.
+    let relaxed = format!("  {}  ", code.to_lowercase());
+    assert!(
+        block_on(Messenger::restore(
+            store(&format!("r{}", rand_suffix())),
+            &relaxed,
+            "Erin",
+            "",
+            NOW
+        ))
+        .is_ok()
+    );
+    let mut typo: Vec<char> = code.chars().collect();
+    typo[0] = if typo[0] == 'A' { 'B' } else { 'A' };
+    let typo: String = typo.into_iter().collect();
+    assert!(matches!(
+        block_on(Messenger::restore(
+            store(&format!("r{}", rand_suffix())),
+            &typo,
+            "Erin",
+            "",
+            NOW
+        )),
+        Err(flink_chat::ChatError::BadRecoveryCode)
+    ));
+}

@@ -123,7 +123,48 @@ impl<S: Store> Messenger<S> {
         peer_id: &str,
         now: u64,
     ) -> Result<Self, ChatError> {
-        let seed = AccountSeed::create()?;
+        Box::pin(Self::create_with_seed(
+            store,
+            AccountSeed::create()?,
+            1,
+            display_name,
+            peer_id,
+            now,
+        ))
+        .await
+    }
+
+    /// Restores an account from its recovery code on a new device (spec section 4: the identity,
+    /// not the history). Contacts are not restored; they are added again. The new device list
+    /// gets the current time as its version, so it replaces the list of the lost device.
+    pub async fn restore(
+        store: S,
+        recovery_code: &str,
+        display_name: &str,
+        peer_id: &str,
+        now: u64,
+    ) -> Result<Self, ChatError> {
+        let seed = flink_crypto::decode_recovery_code(recovery_code)
+            .map_err(|_| ChatError::BadRecoveryCode)?;
+        Box::pin(Self::create_with_seed(
+            store,
+            seed,
+            now.max(2),
+            display_name,
+            peer_id,
+            now,
+        ))
+        .await
+    }
+
+    async fn create_with_seed(
+        store: S,
+        seed: AccountSeed,
+        list_version: u64,
+        display_name: &str,
+        peer_id: &str,
+        now: u64,
+    ) -> Result<Self, ChatError> {
         let account = seed.account_key()?;
         let device = DeviceIdentity::create()?;
         let certificate = device.create_certificate(&account, peer_id, now)?;
@@ -139,12 +180,12 @@ impl<S: Store> Messenger<S> {
             display_name: crate::sanitize_display_name(display_name),
         };
         let me = Box::pin(Self::from_parts(parts, now)).await?;
-        // Device list version 1: this device only.
-        let list = me.sign_device_list(1, vec![me.certificate.clone()], Vec::new())?;
+        // A device list with this device only.
+        let list = me.sign_device_list(list_version, vec![me.certificate.clone()], Vec::new())?;
         me.save_own_devices(&pb::OwnDevices {
             devices: Vec::new(),
             list: Some(list),
-            version: 1,
+            version: list_version,
         })
         .await?;
         Ok(me)

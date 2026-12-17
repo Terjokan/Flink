@@ -54,14 +54,25 @@ pub fn status_without_core(has_snapshot: bool) -> String {
 #[wasm_bindgen]
 impl WebCore {
     /// A new account protected by `passphrase`.
-    pub async fn create(passphrase: String, name: String) -> Result<WebCore, JsValue> {
+    /// With a non-empty `recovery`, the account is restored from its recovery code.
+    pub async fn create(
+        passphrase: String,
+        name: String,
+        recovery: String,
+    ) -> Result<WebCore, JsValue> {
         if passphrase.chars().count() < MIN_PASSPHRASE {
             return Err(fail(UiError::NotAllowed));
         }
+        if !recovery.trim().is_empty() && flink_crypto::decode_recovery_code(&recovery).is_err() {
+            return Err(fail(UiError::BadRecoveryCode));
+        }
         let store = BrowserStore::create(&passphrase).map_err(|_| fail(UiError::Failed))?;
-        let messenger = Box::pin(Messenger::create(store, &name, "", now_unix()))
-            .await
-            .map_err(|e| fail(e.into()))?;
+        let messenger = if recovery.trim().is_empty() {
+            Box::pin(Messenger::create(store, &name, "", now_unix())).await
+        } else {
+            Box::pin(Messenger::restore(store, &recovery, &name, "", now_unix())).await
+        }
+        .map_err(|e| fail(e.into()))?;
         Ok(Self {
             state: Rc::new(RefCell::new(Some(State {
                 messenger,

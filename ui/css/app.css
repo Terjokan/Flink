@@ -19,7 +19,7 @@
 }
 html.big-text { font-size: 24px; }
 body { margin: 0; }
-main { max-width: 42rem; margin: 0 auto; padding: 1rem; display: flex; flex-direction: column; gap: 0.75rem; }
+main { max-width: 42rem; margin: 0 auto; padding: 1rem 1rem 5rem; display: flex; flex-direction: column; gap: 0.75rem; }
 header { display: flex; align-items: center; gap: 0.5rem; }
 h1 { font-size: 1.6rem; margin: 0.25rem 0; }
 h1:focus { outline: none; }
@@ -71,7 +71,16 @@ details > summary { list-style: none; }
 details > summary::-webkit-details-marker { display: none; }
 details > summary::before { content: "\25B8"; display: inline-block; width: 1.25rem; }
 details[open] > summary::before { content: "\25BE"; }
+/* Fields inside an opened section get the same spacing as fields in a form. */
+details[open] { display: flex; flex-direction: column; gap: 0.75rem; }
 .videos { display: grid; grid-template-columns: 3fr 1fr; gap: 0.5rem; align-items: start; }
 .videos video { width: 100%; background: #000; border-radius: 10px; aspect-ratio: 4 / 3; }
 button.danger { background: #b3261e; border-color: #b3261e; color: #fff; }
 .call-status { font-weight: 600; }
+/* Present for the file dialog, invisible and out of the tab order. */
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+fieldset { border: 2px solid var(--line); border-radius: 8px; padding: 0.5rem 1rem 0.75rem; margin: 0; }
+legend { padding: 0 0.25rem; }
+.members { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.25rem; }
+.members li { display: flex; align-items: center; gap: 0.75rem; min-height: 44px; }
+.members input[type="checkbox"] { margin: 0; }

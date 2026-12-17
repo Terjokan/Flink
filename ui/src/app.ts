@@ -33,13 +33,22 @@ export function createApp(core: CoreTransport, status: Status, root: HTMLElement
       void draw();
     },
     say(message) {
-      live.textContent = message;
+      notify(message, NOTICE_MS);
     },
     fail(e) {
       const code = e instanceof CoreError ? e.code : "failed";
-      live.textContent = t(`error.${code}`);
+      notify(t(`error.${code}`), ERROR_MS);
     },
   };
+  // Notices fade after a while so an old one is not taken for news; errors stay longer.
+  const NOTICE_MS = 8000;
+  const ERROR_MS = 20000;
+  let clearTimer: ReturnType<typeof setTimeout> | undefined;
+  function notify(message: string, ms: number): void {
+    live.textContent = message;
+    if (clearTimer !== undefined) clearTimeout(clearTimer);
+    clearTimer = message ? setTimeout(() => (live.textContent = ""), ms) : undefined;
+  }
   async function draw(): Promise<void> {
     const screen = current;
     if (!screen) return;
