@@ -17,6 +17,7 @@ libfuzzer-sys = "=0.4.13"
 flink-types = { path = "../crates/flink-types" }
 flink-crypto = { path = "../crates/flink-crypto" }
 flink-net = { path = "../crates/flink-net" }
+flink-mailbox = { path = "../crates/flink-mailbox" }
 futures = { version = "=0.3.34", features = ["executor"] }
 libp2p = { version = "=0.57.1", default-features = false, features = ["request-response"] }
 
@@ -75,6 +76,13 @@ bench = false
 [[bin]]
 name = "net_frames"
 path = "fuzz_targets/net_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mailbox_requests"
+path = "fuzz_targets/mailbox_requests.rs"
 test = false
 doc = false
 bench = false

@@ -225,7 +225,10 @@ impl Validate for pb::MailboxRequest {
             | pb::mailbox_request::Request::Replicate(frame) => {
                 max_len("frame", frame.len(), MAX_FRAME)
             }
-            pb::mailbox_request::Request::Auth(s) => s.validate(),
+            pb::mailbox_request::Request::Auth(a) => {
+                exact("mailbox_id", &a.mailbox_id, HASH_LEN)?;
+                required("auth", a.auth.as_ref())?.validate()
+            }
             pb::mailbox_request::Request::Probe(p) => {
                 exact("mailbox_id", &p.mailbox_id, HASH_LEN)?;
                 exact("envelope_id", &p.envelope_id, HASH_LEN)?;

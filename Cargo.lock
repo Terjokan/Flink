@@ -1208,6 +1208,14 @@ dependencies = [
 [[package]]
 name = "flink-mailbox"
 version = "0.1.0"
+dependencies = [
+ "blake3",
+ "flink-crypto",
+ "flink-types",
+ "prost",
+ "thiserror 2.0.21",
+ "tracing",
+]
 
 [[package]]
 name = "flink-net"
@@ -1237,6 +1245,10 @@ version = "0.1.0"
 [[package]]
 name = "flink-sim"
 version = "0.1.0"
+dependencies = [
+ "flink-mailbox",
+ "rand 0.9.5",
+]
 
 [[package]]
 name = "flink-store"

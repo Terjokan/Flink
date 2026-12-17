@@ -11,3 +11,5 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+flink-mailbox = { workspace = true }
+rand = { version = "=0.9.5", default-features = false, features = ["std", "std_rng"] }

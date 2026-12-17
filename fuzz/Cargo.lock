@@ -967,11 +967,23 @@ name = "flink-fuzz"
 version = "0.0.0"
 dependencies = [
  "flink-crypto",
+ "flink-mailbox",
  "flink-net",
  "flink-types",
  "futures",
  "libfuzzer-sys",
  "libp2p",
+]
+
+[[package]]
+name = "flink-mailbox"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "flink-crypto",
+ "flink-types",
+ "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]

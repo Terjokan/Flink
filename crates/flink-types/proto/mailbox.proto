@@ -54,12 +54,20 @@ message StorageProbeReply {
   uint32 availability_level = 2;
 }
 
+// The mailbox id travels outside the signed object so the holder can find the owner key and
+// verify the signature before parsing the body.
+message MailboxAuthRequest {
+  bytes mailbox_id = 1;
+  // SignedObject(MailboxAuth) signed with the mailbox owner key.
+  SignedObject auth = 2;
+}
+
 message MailboxRequest {
   oneof request {
     MailboxCreate create = 1;
     // A padded envelope frame.
     bytes put = 2;
-    SignedObject auth = 3;
+    MailboxAuthRequest auth = 3;
     StorageProbe probe = 4;
     // Replication between holders: padded envelope frame plus its expiry.
     bytes replicate = 5;

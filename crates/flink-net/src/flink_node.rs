@@ -240,43 +240,7 @@ pub async fn start_node(
         .with_relay_client(noise::Config::new, yamux::Config::default)
         .map_err(|_| NetError::Transport)?
         .with_behaviour(|key, relay_client| {
-            let local = key.public().to_peer_id();
-            let mut kad_cfg = kad::Config::new(StreamProtocol::new("/flink/kad/1"));
-            // Peers enter the routing table only after the Flink handshake (node-id PoW,
-            // version) and the IP range check.
-            kad_cfg.set_kbucket_inserts(kad::BucketInserts::Manual);
-            kad_cfg.set_query_timeout(Duration::from_secs(30));
-            kad_cfg.set_max_packet_size(80 * 1024);
-            let mut kademlia =
-                kad::Behaviour::with_config(local, kad::store::MemoryStore::new(local), kad_cfg);
-            kademlia.set_mode(Some(kad::Mode::Server));
-            let limits = libp2p_connection_limits::ConnectionLimits::default()
-                .with_max_established(Some(max_connections))
-                .with_max_established_per_peer(Some(4))
-                .with_max_pending_incoming(Some(64))
-                .with_max_pending_outgoing(Some(64));
-            FlinkBehaviour {
-                limits: libp2p_connection_limits::Behaviour::new(limits),
-                identify: identify::Behaviour::new(identify::Config::new(
-                    "/flink/id/1".to_owned(),
-                    key.public(),
-                )),
-                ping: ping::Behaviour::new(ping::Config::new()),
-                kad: kademlia,
-                relay_client,
-                relay_server: Toggle::from(
-                    relay_server.then(|| relay::Behaviour::new(local, relay::Config::default())),
-                ),
-                dcutr: dcutr::Behaviour::new(local),
-                autonat: autonat::Behaviour::new(local, autonat::Config::default()),
-                rpc: request_response::Behaviour::with_codec(
-                    FrameCodec,
-                    protocols,
-                    request_response::Config::default()
-                        .with_request_timeout(REQUEST_TIMEOUT)
-                        .with_max_concurrent_streams(64),
-                ),
-            }
+            create_behaviour(key, relay_client, protocols, relay_server, max_connections)
         })
         .map_err(|_| NetError::Transport)?
         .with_swarm_config(|c| c.with_idle_connection_timeout(Duration::from_secs(120)))
@@ -315,6 +279,52 @@ pub async fn start_node(
         },
         inbound_rx,
     ))
+}
+
+fn create_behaviour(
+    key: &libp2p::identity::Keypair,
+    relay_client: relay::client::Behaviour,
+    protocols: Vec<(StreamProtocol, ProtocolSupport)>,
+    relay_server: bool,
+    max_connections: u32,
+) -> FlinkBehaviour {
+    let local = key.public().to_peer_id();
+    let mut kad_cfg = kad::Config::new(StreamProtocol::new("/flink/kad/1"));
+    // Peers enter the routing table only after the Flink handshake (node-id PoW,
+    // version) and the IP range check.
+    kad_cfg.set_kbucket_inserts(kad::BucketInserts::Manual);
+    kad_cfg.set_query_timeout(Duration::from_secs(30));
+    kad_cfg.set_max_packet_size(80 * 1024);
+    let mut kademlia =
+        kad::Behaviour::with_config(local, kad::store::MemoryStore::new(local), kad_cfg);
+    kademlia.set_mode(Some(kad::Mode::Server));
+    let limits = libp2p_connection_limits::ConnectionLimits::default()
+        .with_max_established(Some(max_connections))
+        .with_max_established_per_peer(Some(4))
+        .with_max_pending_incoming(Some(64))
+        .with_max_pending_outgoing(Some(64));
+    FlinkBehaviour {
+        limits: libp2p_connection_limits::Behaviour::new(limits),
+        identify: identify::Behaviour::new(identify::Config::new(
+            "/flink/id/1".to_owned(),
+            key.public(),
+        )),
+        ping: ping::Behaviour::new(ping::Config::new()),
+        kad: kademlia,
+        relay_client,
+        relay_server: Toggle::from(
+            relay_server.then(|| relay::Behaviour::new(local, relay::Config::default())),
+        ),
+        dcutr: dcutr::Behaviour::new(local),
+        autonat: autonat::Behaviour::new(local, autonat::Config::default()),
+        rpc: request_response::Behaviour::with_codec(
+            FrameCodec,
+            protocols,
+            request_response::Config::default()
+                .with_request_timeout(REQUEST_TIMEOUT)
+                .with_max_concurrent_streams(64),
+        ),
+    }
 }
 
 impl NodeLoop {

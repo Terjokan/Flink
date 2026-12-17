@@ -25,6 +25,15 @@ impl HybridSigningKey {
         Self::from_seed(seed, Context::DeviceEd25519Seed, Context::DeviceMlDsaSeed)
     }
 
+    /// Mailbox owner key (authorises fetch, delete and token updates at holders).
+    pub fn mailbox_owner_from_seed(seed: &SecretBytes<32>) -> Result<Self, CryptoError> {
+        Self::from_seed(
+            seed,
+            Context::MailboxOwnerEd25519Seed,
+            Context::MailboxOwnerMlDsaSeed,
+        )
+    }
+
     fn from_seed(
         seed: &SecretBytes<32>,
         ed_ctx: Context,

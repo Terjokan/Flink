@@ -1,0 +1,342 @@
+// Mailbox security tests (spec section 10): wrong token, expired token, quota exceeded,
+// oversize envelope, delete without authorisation, replay, TTL, contact requests, probes.
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use flink_mailbox::{
+    HolderConfig, MailboxError, MailboxHolder, MailboxOwner, create_envelope_frame, storage_proof,
+};
+use flink_types::{pb, round_up_to_hour};
+
+const NOW: u64 = 1_800_000_000;
+const HOLDER: &[u8] = b"holder-peer-id";
+
+fn setup(node_quota: u64) -> (MailboxHolder, MailboxOwner, [u8; 32]) {
+    let mut cfg = HolderConfig::new(HOLDER.to_vec(), node_quota);
+    cfg.mailbox_pow_bits = 6;
+    cfg.contact_pow_bits = 6;
+    cfg.contact_per_hour = 3;
+    let mut h = MailboxHolder::new(cfg);
+    let owner = MailboxOwner::create().unwrap();
+    h.create(&owner.create_request(0, 6, false)).unwrap();
+    let (token, hash) = MailboxOwner::create_send_token().unwrap();
+    let add = owner
+        .auth_request(
+            HOLDER,
+            pb::mailbox_auth::Action::Tokens(pb::MailboxTokens {
+                add: vec![hash.to_vec()],
+                remove: vec![],
+            }),
+            NOW,
+        )
+        .unwrap();
+    h.auth(&add, NOW).unwrap();
+    (h, owner, token)
+}
+
+fn frame(owner: &MailboxOwner, token: &[u8; 32], size: usize, hours: u64) -> Vec<u8> {
+    create_envelope_frame(
+        &owner.id(),
+        token,
+        vec![7; size],
+        round_up_to_hour(NOW) + hours,
+        None,
+    )
+    .unwrap()
+}
+
+fn fetch(owner: &MailboxOwner, h: &mut MailboxHolder) -> Vec<Vec<u8>> {
+    let req = owner
+        .auth_request(
+            HOLDER,
+            pb::mailbox_auth::Action::Fetch(pb::MailboxFetch { max_envelopes: 64 }),
+            NOW,
+        )
+        .unwrap();
+    h.auth(&req, NOW).unwrap()
+}
+
+#[test]
+fn put_fetch_delete_on_ack() {
+    let (mut h, owner, token) = setup(1 << 30);
+    let f = frame(&owner, &token, 100, 24);
+    let id = h.put(&f, NOW).unwrap();
+    assert_eq!(fetch(&owner, &mut h), vec![f.clone()]);
+    let del = owner
+        .auth_request(
+            HOLDER,
+            pb::mailbox_auth::Action::Delete(pb::MailboxDelete {
+                envelope_ids: vec![id.to_vec()],
+            }),
+            NOW,
+        )
+        .unwrap();
+    h.auth(&del, NOW).unwrap();
+    assert!(fetch(&owner, &mut h).is_empty());
+    assert_eq!(h.used_bytes(), 0);
+}
+
+#[test]
+fn wrong_token_refused() {
+    let (mut h, owner, _token) = setup(1 << 30);
+    assert_eq!(
+        h.put(&frame(&owner, &[9; 32], 10, 1), NOW),
+        Err(MailboxError::BadToken)
+    );
+}
+
+#[test]
+fn revoked_and_expired_token_refused() {
+    let (mut h, owner, token) = setup(1 << 30);
+    // Expired: tokens live one rotation period plus the longest TTL.
+    let later = NOW + 45 * 86_400;
+    let f = create_envelope_frame(
+        &owner.id(),
+        &token,
+        vec![1; 10],
+        round_up_to_hour(later) + 1,
+        None,
+    )
+    .unwrap();
+    assert_eq!(h.put(&f, later), Err(MailboxError::BadToken));
+    // Revoked.
+    let hash = flink_mailbox::send_token_hash(&token);
+    let rm = owner
+        .auth_request(
+            HOLDER,
+            pb::mailbox_auth::Action::Tokens(pb::MailboxTokens {
+                add: vec![],
+                remove: vec![hash.to_vec()],
+            }),
+            NOW,
+        )
+        .unwrap();
+    h.auth(&rm, NOW).unwrap();
+    assert_eq!(
+        h.put(&frame(&owner, &token, 10, 1), NOW),
+        Err(MailboxError::BadToken)
+    );
+}
+
+#[test]
+fn quotas() {
+    let (mut h, owner, token) = setup(1 << 30);
+    // 4 MiB mailbox quota: 64 frames of 64 KiB fill it exactly.
+    for i in 0..64u8 {
+        let f = create_envelope_frame(
+            &owner.id(),
+            &token,
+            vec![i; 60_000],
+            round_up_to_hour(NOW) + 2,
+            None,
+        )
+        .unwrap();
+        assert_eq!(f.len(), 65_536);
+        h.put(&f, NOW).unwrap();
+    }
+    let f = create_envelope_frame(
+        &owner.id(),
+        &token,
+        vec![99; 60_000],
+        round_up_to_hour(NOW) + 2,
+        None,
+    )
+    .unwrap();
+    assert_eq!(h.put(&f, NOW), Err(MailboxError::MailboxQuota));
+    // Node quota.
+    let (mut h2, owner2, token2) = setup(3000);
+    h2.put(&frame(&owner2, &token2, 10, 1), NOW).unwrap();
+    h2.put(&frame(&owner2, &token2, 11, 1), NOW).unwrap();
+    assert_eq!(
+        h2.put(&frame(&owner2, &token2, 2000, 1), NOW),
+        Err(MailboxError::NodeQuota)
+    );
+    assert!(h2.used_bytes() <= 3000);
+}
+
+#[test]
+fn oversize_and_malformed_frames_refused() {
+    let (mut h, owner, token) = setup(1 << 30);
+    let mut f = frame(&owner, &token, 10, 1);
+    f.push(0);
+    assert_eq!(h.put(&f, NOW), Err(MailboxError::TooLarge));
+    assert_eq!(h.put(&vec![0; 70_000], NOW), Err(MailboxError::TooLarge));
+    assert!(
+        create_envelope_frame(
+            &owner.id(),
+            &token,
+            vec![0; 70_000],
+            round_up_to_hour(NOW) + 1,
+            None
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn ttl_limits() {
+    let (mut h, owner, token) = setup(1 << 30);
+    assert_eq!(
+        h.put(&frame(&owner, &token, 10, 14 * 24 + 1), NOW),
+        Err(MailboxError::BadTtl)
+    );
+    let past = create_envelope_frame(
+        &owner.id(),
+        &token,
+        vec![1],
+        round_up_to_hour(NOW) - 1,
+        None,
+    )
+    .unwrap();
+    assert_eq!(h.put(&past, NOW), Err(MailboxError::BadTtl));
+    h.put(&frame(&owner, &token, 10, 2), NOW).unwrap();
+    h.expire(NOW + 3 * 3600 + 1);
+    assert_eq!(h.envelope_count(), 0);
+    assert_eq!(h.used_bytes(), 0);
+}
+
+#[test]
+fn delete_without_authorisation_refused() {
+    let (mut h, owner, token) = setup(1 << 30);
+    let id = h.put(&frame(&owner, &token, 10, 1), NOW).unwrap();
+    let stranger = MailboxOwner::create().unwrap();
+    let mut req = stranger
+        .auth_request(
+            HOLDER,
+            pb::mailbox_auth::Action::Delete(pb::MailboxDelete {
+                envelope_ids: vec![id.to_vec()],
+            }),
+            NOW,
+        )
+        .unwrap();
+    // Point the stranger's signed request at the victim's mailbox.
+    req.mailbox_id = owner.id().to_vec();
+    assert_eq!(h.auth(&req, NOW), Err(MailboxError::Unauthorised));
+    // Owner request for another holder is refused here.
+    let other = owner
+        .auth_request(
+            b"other-holder",
+            pb::mailbox_auth::Action::Delete(pb::MailboxDelete {
+                envelope_ids: vec![id.to_vec()],
+            }),
+            NOW,
+        )
+        .unwrap();
+    assert_eq!(h.auth(&other, NOW), Err(MailboxError::Unauthorised));
+    // Tampered signature.
+    let mut bad = owner
+        .auth_request(
+            HOLDER,
+            pb::mailbox_auth::Action::Delete(pb::MailboxDelete {
+                envelope_ids: vec![id.to_vec()],
+            }),
+            NOW,
+        )
+        .unwrap();
+    bad.auth
+        .as_mut()
+        .unwrap()
+        .signature
+        .as_mut()
+        .unwrap()
+        .ml_dsa_65[5] ^= 1;
+    assert_eq!(h.auth(&bad, NOW), Err(MailboxError::Unauthorised));
+    assert_eq!(h.envelope_count(), 1);
+}
+
+#[test]
+fn replayed_and_stale_auth_refused() {
+    let (mut h, owner, _token) = setup(1 << 30);
+    let req = owner
+        .auth_request(
+            HOLDER,
+            pb::mailbox_auth::Action::Fetch(pb::MailboxFetch { max_envelopes: 1 }),
+            NOW,
+        )
+        .unwrap();
+    h.auth(&req, NOW).unwrap();
+    assert_eq!(h.auth(&req, NOW), Err(MailboxError::Replay));
+    let old = owner
+        .auth_request(
+            HOLDER,
+            pb::mailbox_auth::Action::Fetch(pb::MailboxFetch { max_envelopes: 1 }),
+            NOW - 400,
+        )
+        .unwrap();
+    assert!(h.auth(&old, NOW).is_err());
+}
+
+#[test]
+fn mailbox_creation_rules() {
+    let mut cfg = HolderConfig::new(HOLDER.to_vec(), 1 << 20);
+    cfg.mailbox_pow_bits = 12;
+    let mut h = MailboxHolder::new(cfg);
+    let owner = MailboxOwner::create().unwrap();
+    let mut c = owner.create_request(0, 12, false);
+    let good_nonce = c.pow_nonce.clone();
+    c.pow_nonce = vec![0xff; 8];
+    if !flink_crypto::pow_valid(
+        flink_crypto::Context::MailboxPow,
+        &owner.id(),
+        &c.pow_nonce,
+        12,
+    ) {
+        assert_eq!(h.create(&c), Err(MailboxError::ProofOfWork));
+    }
+    c.pow_nonce = good_nonce;
+    h.create(&c).unwrap();
+    assert_eq!(h.create(&c), Err(MailboxError::Exists));
+}
+
+#[test]
+fn contact_requests_need_pow_and_are_rate_limited() {
+    let mut cfg = HolderConfig::new(HOLDER.to_vec(), 1 << 30);
+    cfg.mailbox_pow_bits = 4;
+    cfg.contact_pow_bits = 10;
+    cfg.contact_per_hour = 2;
+    let mut h = MailboxHolder::new(cfg);
+    let owner = MailboxOwner::create().unwrap();
+    h.create(&owner.create_request(0, 4, true)).unwrap();
+    let exp = round_up_to_hour(NOW) + 24;
+    let no_pow = create_envelope_frame(&owner.id(), &[0; 32], vec![1; 100], exp, None).unwrap();
+    assert_eq!(h.put(&no_pow, NOW), Err(MailboxError::ProofOfWork));
+    let big = create_envelope_frame(&owner.id(), &[0; 32], vec![1; 5000], exp, Some(10)).unwrap();
+    assert_eq!(h.put(&big, NOW), Err(MailboxError::TooLarge));
+    for i in 0..2u8 {
+        h.put(
+            &create_envelope_frame(&owner.id(), &[0; 32], vec![i; 100], exp, Some(10)).unwrap(),
+            NOW,
+        )
+        .unwrap();
+    }
+    let third = create_envelope_frame(&owner.id(), &[0; 32], vec![3; 100], exp, Some(10)).unwrap();
+    assert_eq!(h.put(&third, NOW), Err(MailboxError::RateLimited));
+}
+
+#[test]
+fn storage_probe() {
+    let (mut h, owner, token) = setup(1 << 30);
+    let f = frame(&owner, &token, 50, 1);
+    let id = h.put(&f, NOW).unwrap();
+    let challenge = [5u8; 32];
+    let p = pb::StorageProbe {
+        mailbox_id: owner.id().to_vec(),
+        envelope_id: id.to_vec(),
+        challenge: challenge.to_vec(),
+    };
+    assert_eq!(h.probe(&p), Some(storage_proof(&challenge, &f)));
+    let missing = pb::StorageProbe {
+        envelope_id: vec![0; 32],
+        ..p
+    };
+    assert_eq!(h.probe(&missing), None);
+}
+
+#[test]
+fn wire_entry_point_never_panics_on_garbage() {
+    let (mut h, _owner, _token) = setup(1 << 20);
+    for len in [0usize, 1, 5, 100, 70_000] {
+        let resp = h.handle_request(&vec![0xAB; len], NOW, 2);
+        let decoded: pb::MailboxResponse = prost::Message::decode(resp.as_slice()).unwrap();
+        assert_ne!(decoded.status, 0);
+    }
+}

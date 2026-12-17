@@ -58,11 +58,11 @@ flink-types = { path = "crates/flink-types" }
 flink-crypto = { path = "crates/flink-crypto" }
 flink-store = { path = "crates/flink-store" }
 flink-net = { path = "crates/flink-net" }
-flink-mailbox = { path = "crates/flink-mailbox" }
 flink-registry = { path = "crates/flink-registry" }
 flink-chat = { path = "crates/flink-chat" }
 flink-update = { path = "crates/flink-update" }
 flink-core = { path = "crates/flink-core" }
+flink-mailbox = { path = "crates/flink-mailbox" }
 
 # Cryptography (spec section 3). libsignal is taken from Signal's repository at a pinned tag
 # (the crates.io crate of the same name is unrelated, see docs/OPEN_QUESTIONS.md OQ-003).
