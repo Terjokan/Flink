@@ -18,6 +18,10 @@ rm -rf "$OUT"
 mkdir -p "$OUT/pkg"
 cp -r target/ui-dist/. "$OUT/"
 cp apps/web/static/* "$OUT/"
-cp apps/web/js/worker.js "$OUT/"
+cp apps/web/js/worker.js apps/web/js/call_worker.js "$OUT/"
 cp apps/web/src/pkg/flink_web.js apps/web/src/pkg/flink_web_bg.wasm "$OUT/pkg/"
+# The desktop window uses the same call worker and WebAssembly frame code (calls only).
+mkdir -p target/ui-dist/pkg
+cp apps/web/js/call_worker.js target/ui-dist/
+cp apps/web/src/pkg/flink_web.js apps/web/src/pkg/flink_web_bg.wasm target/ui-dist/pkg/
 echo "web app in $OUT"

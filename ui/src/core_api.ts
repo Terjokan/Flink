@@ -72,7 +72,37 @@ export type UiEvent =
   | { kind: "delivered"; chat: Hex }
   | { kind: "group"; id: Hex }
   | { kind: "file"; chat: Hex; name: string }
+  | CallEvent
   | { kind: "revoked" };
+
+// Call signalling from a contact. `secret` (base64) is that sender's frame secret, handed to
+// the frame-encryption worker only.
+export interface CallEvent {
+  kind: "call";
+  chat: Hex;
+  callId: Hex;
+  signal: "offer" | "answer" | "ice" | "rekey" | "hangup";
+  sdp: string;
+  candidate: string;
+  senderIndex: number;
+  generation: number;
+  secret: string;
+  relayOnly: boolean;
+}
+
+// Our own frame key for a call: given to the frame-encryption worker only.
+export interface CallKey {
+  callId: Hex;
+  senderIndex: number;
+  generation: number;
+  secret: string;
+}
+
+export interface TurnServer {
+  urls: string[];
+  username: string;
+  credential: string;
+}
 
 export type Settings = Record<string, string>;
 
@@ -102,6 +132,13 @@ export interface Commands {
   open_file: [{ chat: Hex; message: Hex }, {}];
   open_link: [{ url: string }, {}];
   events: [{}, UiEvent[]];
+  call_start: [{ id: Hex; relayOnly: boolean }, CallKey];
+  call_offer: [{ callId: Hex; peer: Hex; sdp: string }, {}];
+  call_answer: [{ callId: Hex; peer: Hex; sdp: string }, CallKey];
+  call_ice: [{ callId: Hex; peer: Hex; candidate: string }, {}];
+  call_rekey: [{ callId: Hex }, CallKey];
+  call_hangup: [{ callId: Hex }, {}];
+  turn_servers: [{}, TurnServer[]];
   get_settings: [{}, Settings];
   set_setting: [{ key: string; value: string }, {}];
 }

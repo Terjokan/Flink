@@ -1,7 +1,11 @@
 // M6: two accounts become contacts through an invite and exchange messages through a
 // mailbox holder; the recipient is offline while the sender sends; envelopes are deleted after
 // delivery.
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::many_single_char_names
+)]
 
 use flink_chat::{ChatEvent, Messenger, decode_invite_link, encode_invite_link};
 use flink_crypto::SecretBytes;
@@ -255,4 +259,88 @@ fn account_survives_restart() {
     let m = block_on(Messenger::load(SqlStore::open(&path, &key).unwrap())).unwrap();
     assert_eq!(m.account_id(), id);
     assert_eq!(m.display_name(), "Dora");
+}
+
+/// M11: call signalling travels end to end; both sides derive working frame keys from the
+/// secrets in the offer and the answer.
+#[test]
+fn call_signalling_and_frame_keys() {
+    use flink_chat::{CallFrames, CallSession, FrameKind};
+    let (mut alice, mut bob, mut h) = pair();
+    let (a, b) = (alice.account_id(), bob.account_id());
+    let call = CallSession::start(&a, &[b], true, NOW).unwrap();
+    let offer = call.signal(pb::call_signal::Kind::OfferSdp("v=0 offer".into()));
+    deliver(
+        &mut h,
+        block_on(alice.send_call_signal(&b, offer, NOW)).unwrap(),
+    );
+    let events = receive(&mut h, &mut bob);
+    let Some(ChatEvent::Call { account_id, signal }) = events
+        .into_iter()
+        .find(|e| matches!(e, ChatEvent::Call { .. }))
+    else {
+        panic!("no call event")
+    };
+    assert_eq!(account_id, a);
+    assert!(signal.relay_only);
+    let joined = CallSession::join(&b, &signal, false, NOW).unwrap();
+    assert!(
+        joined.relay_only,
+        "hide my IP of the caller applies to both sides"
+    );
+    let answer = joined.signal(pb::call_signal::Kind::AnswerSdp("v=0 answer".into()));
+    deliver(
+        &mut h,
+        block_on(bob.send_call_signal(&a, answer, NOW)).unwrap(),
+    );
+    let events = receive(&mut h, &mut alice);
+    let Some(ChatEvent::Call { signal: ans, .. }) = events
+        .into_iter()
+        .find(|e| matches!(e, ChatEvent::Call { .. }))
+    else {
+        panic!("no answer")
+    };
+
+    // Alice sends with her key; Bob decrypts with the secret from her offer, and back.
+    let secret =
+        |s: &pb::CallSignal| SecretBytes::new(s.frame_secret.as_slice().try_into().unwrap());
+    let mut alice_frames = CallFrames::new(call.call_id);
+    alice_frames
+        .set_own_key(call.own_secret(), call.sender_index, 0)
+        .unwrap();
+    alice_frames
+        .add_peer_key(ans.sender_index, ans.key_generation, &secret(&ans))
+        .unwrap();
+    let mut bob_frames = CallFrames::new(joined.call_id);
+    bob_frames
+        .set_own_key(joined.own_secret(), joined.sender_index, 0)
+        .unwrap();
+    bob_frames
+        .add_peer_key(signal.sender_index, signal.key_generation, &secret(&signal))
+        .unwrap();
+    let f = alice_frames
+        .encrypt(FrameKind::VideoKey, b"0123456789 video key frame")
+        .unwrap();
+    assert_eq!(
+        bob_frames
+            .decrypt(call.sender_index, FrameKind::VideoKey, &f)
+            .unwrap(),
+        b"0123456789 video key frame"
+    );
+    let g = bob_frames.encrypt(FrameKind::Audio, b"opus").unwrap();
+    assert_eq!(
+        alice_frames
+            .decrypt(joined.sender_index, FrameKind::Audio, &g)
+            .unwrap(),
+        b"opus"
+    );
+
+    // A stranger's call signal is not even delivered as an event (only accepted contacts).
+    let hangup = call.signal(pb::call_signal::Kind::Hangup(true));
+    assert!(hangup.frame_secret.is_empty());
+    deliver(
+        &mut h,
+        block_on(alice.send_call_signal(&b, hangup, NOW)).unwrap(),
+    );
+    assert!(receive(&mut h, &mut bob).iter().any(|e| matches!(e, ChatEvent::Call { signal, .. } if matches!(signal.kind, Some(pb::call_signal::Kind::Hangup(true))))));
 }

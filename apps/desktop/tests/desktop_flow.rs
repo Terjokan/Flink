@@ -74,7 +74,8 @@ async fn call(h: &mut Host, cmd: &str, req: Value) -> Value {
 
 async fn wait_event(h: &mut Host, kind: &str) -> Value {
     for n in 1..=100u32 {
-        Box::pin(h.background(n)).await;
+        // Every 8th tick also fetches the mailboxes.
+        Box::pin(h.background(n * 8)).await;
         let events = call(h, "events", json!({})).await;
         if let Some(e) = events
             .as_array()
@@ -289,6 +290,93 @@ async fn scenario() {
         );
     }
 
+    // A call: offer and answer carry each side's frame secret; ICE, rekey and hangup follow.
+    let key = call(
+        &mut alice,
+        "call_start",
+        json!({ "id": bob_id, "relayOnly": false }),
+    )
+    .await;
+    let call_id = key["callId"].as_str().unwrap().to_owned();
+    assert_eq!(
+        BASE64
+            .decode(key["secret"].as_str().unwrap().as_bytes())
+            .unwrap()
+            .len(),
+        32
+    );
+    call(
+        &mut alice,
+        "call_offer",
+        json!({ "callId": call_id, "peer": bob_id, "sdp": "v=0 offer" }),
+    )
+    .await;
+    let offer = wait_event(&mut bob, "call").await;
+    assert_eq!(
+        (
+            offer["signal"].as_str(),
+            offer["sdp"].as_str(),
+            offer["callId"].as_str()
+        ),
+        (Some("offer"), Some("v=0 offer"), Some(call_id.as_str()))
+    );
+    assert_eq!(
+        offer["secret"], key["secret"],
+        "the callee gets the caller's frame secret"
+    );
+    assert!(
+        Box::pin(dispatch(
+            &mut bob,
+            "call_answer",
+            &json!({ "callId": call_id, "peer": bob_id, "sdp": "x" })
+        ))
+        .await
+        .is_err(),
+        "only the caller can be answered"
+    );
+    let bkey = call(
+        &mut bob,
+        "call_answer",
+        json!({ "callId": call_id, "peer": alice_id, "sdp": "v=0 answer" }),
+    )
+    .await;
+    assert_ne!(bkey["secret"], key["secret"], "each sender has its own key");
+    let answer = wait_event(&mut alice, "call").await;
+    assert_eq!(
+        (answer["signal"].as_str(), answer["secret"].as_str()),
+        (Some("answer"), bkey["secret"].as_str())
+    );
+    call(&mut alice, "call_ice", json!({ "callId": call_id, "peer": bob_id, "candidate": "candidate:1 1 udp 1 127.0.0.1 9 typ host" })).await;
+    let ice = wait_event(&mut bob, "call").await;
+    assert_eq!(
+        (ice["signal"].as_str(), ice["secret"].as_str()),
+        (Some("ice"), Some("")),
+        "no key with ICE"
+    );
+    let rekey = call(&mut alice, "call_rekey", json!({ "callId": call_id })).await;
+    assert_eq!(rekey["generation"], 1);
+    let ev = wait_event(&mut bob, "call").await;
+    assert_eq!(
+        (
+            ev["signal"].as_str(),
+            ev["generation"].as_u64(),
+            ev["secret"].as_str()
+        ),
+        (Some("rekey"), Some(1), rekey["secret"].as_str())
+    );
+    call(&mut bob, "call_hangup", json!({ "callId": call_id })).await;
+    assert_eq!(wait_event(&mut alice, "call").await["signal"], "hangup");
+    assert!(
+        Box::pin(dispatch(
+            &mut bob,
+            "call_ice",
+            &json!({ "callId": call_id, "peer": alice_id, "candidate": "x" })
+        ))
+        .await
+        .is_err(),
+        "call is over"
+    );
+
     // A group with Bob.
     let gid = call(
         &mut alice,
@@ -313,7 +401,7 @@ async fn scenario() {
     .await;
     let mut got = false;
     for n in 0..100u32 {
-        Box::pin(bob.background(n)).await;
+        Box::pin(bob.background(n * 8)).await;
         let h = call(&mut bob, "history", json!({ "id": gid })).await;
         if h.as_array().unwrap().iter().any(|m| m["text"] == "welcome") {
             got = true;

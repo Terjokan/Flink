@@ -175,6 +175,9 @@ fn print_event(e: &ChatEvent) {
             println!("[{}] {}", hex8(account_id), strip_unsafe_chars(text, true));
         }
         ChatEvent::Delivered { message_ids, .. } => println!("delivered: {}", message_ids.len()),
+        ChatEvent::Call { account_id, .. } => {
+            println!("[{}] call signal (calls need the app)", hex8(account_id));
+        }
         ChatEvent::FileOffered {
             account_id,
             name,

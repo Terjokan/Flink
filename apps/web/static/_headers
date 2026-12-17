@@ -8,4 +8,4 @@
   Cross-Origin-Opener-Policy: same-origin
   Cross-Origin-Embedder-Policy: require-corp
   Cross-Origin-Resource-Policy: same-origin
-  Permissions-Policy: geolocation=(), camera=(), microphone=(self), payment=(), usb=()
+  Permissions-Policy: geolocation=(), camera=(self), microphone=(self), payment=(), usb=()

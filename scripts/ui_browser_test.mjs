@@ -27,6 +27,13 @@ function serve() {
   const headers = headersFromFile();
   const server = createServer((req, res) => {
     const path = normalize(decodeURIComponent(new URL(req.url, "http://x").pathname)).replace(/^(\.\.[/\\])+/, "");
+    // Test-only pages (never in the shipped app) under /__test/.
+    if (path.startsWith("/__test/")) {
+      const test = join("scripts/test_pages", path.slice("/__test/".length));
+      if (!test.startsWith("scripts/test_pages") || !existsSync(test)) return res.writeHead(404).end();
+      res.writeHead(200, { ...headers, "Content-Type": TYPES[extname(test)] ?? "application/octet-stream" });
+      return res.end(readFileSync(test));
+    }
     let file = join(ROOT, path);
     if (existsSync(file) && statSync(file).isDirectory()) file = join(file, "index.html");
     if (!file.startsWith(ROOT) || !existsSync(file) || path.includes("_headers")) {
@@ -70,8 +77,8 @@ async function onboard(page, name) {
 async function run() {
   const server = await serve();
   const base = `http://127.0.0.1:${server.address().port}/`;
-  const browser = await chromium.launch();
-  const results = { alerts: [], offsite: [] };
+  const browser = await chromium.launch({ args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] });
+  const results = { alerts: [], offsite: [], callErrors: [] };
   const checks = [];
   const check = (name, fn) => checks.push([name, fn]);
   try {
@@ -209,6 +216,28 @@ async function run() {
       assert.equal(m.splitLinks("see https://a.example/b and http://c.example").map((p) => p.kind).join(","), "text,link,text,link");
       void r;
     });
+    check("calls: every frame encrypted and decrypted by the WebAssembly core", async () => {
+      const ctx = await browser.newContext({ permissions: ["camera", "microphone"] });
+      const page = await ctx.newPage();
+      page.on("pageerror", (e) => results.callErrors.push(String(e)));
+      await page.goto(`${base}__test/call_loopback.html`);
+      await page.locator("#result", { hasText: "ready" }).waitFor();
+      const ok = await page.evaluate(() => window.callTest(false));
+      assert.ok(ok.sender.encrypted > 100, `encrypted ${ok.sender.encrypted}`);
+      assert.ok(ok.receiver.decrypted > 100, `decrypted ${ok.receiver.decrypted}`);
+      assert.ok(ok.framesDecoded > 20, `video frames decoded ${ok.framesDecoded}`);
+      assert.ok(ok.audioPackets > 50, `audio packets ${ok.audioPackets}`);
+      // Frames that arrive before the key is installed are dropped on purpose (never sent or shown
+      // unencrypted); with the right key that is at most a few at the start.
+      assert.ok(ok.receiver.dropped + ok.sender.dropped <= ok.sender.encrypted / 20, `dropped ${JSON.stringify(ok)}`);
+      const bad = await page.evaluate(() => window.callTest(true));
+      assert.ok(bad.sender.encrypted > 100);
+      assert.equal(bad.receiver.decrypted, 0, "nothing decrypts with a wrong key");
+      assert.ok(bad.receiver.dropped > 100, `dropped ${bad.receiver.dropped}`);
+      assert.equal(bad.framesDecoded, 0, "no video reaches the decoder");
+      results.callNumbers = `right key: ${ok.sender.encrypted} frames encrypted, ${ok.receiver.decrypted} decrypted, ${ok.framesDecoded} video frames decoded; wrong key: ${bad.receiver.dropped} dropped, ${bad.framesDecoded} decoded`;
+      await ctx.close();
+    });
     let failed = 0;
     for (const [name, fn] of checks) {
       try {
@@ -226,6 +255,8 @@ async function run() {
     report("no CSP violations from the app itself", unexpected.length === 0, unexpected.join(" | "));
     report("no uncaught page errors", a.errors.length + b.errors.length === 0, [...a.errors, ...b.errors].join(" | "));
     report("no alert ran (hostile name stayed text)", results.alerts.length === 0, results.alerts.join(","));
+    if (results.callNumbers) console.log(`      ${results.callNumbers}`);
+    report("no errors on the call test page", results.callErrors.length === 0, results.callErrors.join(" | "));
     report("no request left localhost", results.offsite.length === 0, results.offsite.join(","));
     console.log(failed === 0 ? "UI browser test passed" : `UI browser test: ${failed} failed`);
     process.exitCode = failed === 0 ? 0 : 1;

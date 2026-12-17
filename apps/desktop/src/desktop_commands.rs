@@ -83,6 +83,15 @@ async fn session_call(d: &mut Host, cmd: &str, req: &Value) -> Result<Value, UiE
         }
     }
     let now = now_unix();
+    let hide_my_ip = s
+        .client
+        .messenger()
+        .ui_setting("hide_my_ip")
+        .await
+        .is_ok_and(|v| v == "1");
+    if let Some(answer) = crate::desktop_calls::call_command(s, cmd, req, hide_my_ip, now).await {
+        return answer;
+    }
     match cmd {
         "events" => to_value(&std::mem::take(&mut s.events)),
         "add_contact" => {

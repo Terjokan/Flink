@@ -106,9 +106,18 @@ message CallSignal {
     string answer_sdp = 3;
     string ice_candidate = 4;
     bool hangup = 5;
+    // A new key generation for the same call (rotation, membership change).
+    bool rekey = 11;
   }
   uint32 key_generation = 6;
   bool relay_only = 7;
+  // The sender's random frame secret for key_generation (32 bytes; empty for ICE and hangup).
+  // Frame keys are HKDF(frame_secret, flink/v1/call-frame-key, call_id | sender_index | generation).
+  bytes frame_secret = 8;
+  // The sender's index in the sorted participant list (nonce separation).
+  uint32 sender_index = 9;
+  // Account ids of everyone in the call, at most 6 (full mesh).
+  repeated bytes participants = 10;
 }
 
 message MailboxUpdate {

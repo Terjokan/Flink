@@ -6,6 +6,7 @@ import { base64ToBytes, bytesToBase64, cleanText, h } from "../dom.js";
 import { lang, t } from "../i18n.js";
 import { checkLink, splitLinks } from "../links.js";
 import { homeScreen } from "./home.js";
+import { callScreen } from "./call.js";
 import { safetyScreen } from "./safety.js";
 
 // Larger files would pass through IPC in one piece (OQ-026).
@@ -161,7 +162,10 @@ export function chatScreen(id: string, name: string, group: boolean): Screen {
         "main",
         { attrs: { class: "chat" } },
         screenHeader(name, () => app.show(homeScreen())),
-        group ? null : h("button", { attrs: { type: "button", class: "secondary" }, on: { click: () => app.show(safetyScreen(id, name)) } }, t("action.safety_code")),
+        group ? null : h("div", { attrs: { class: "toolbar" } },
+          h("button", { attrs: { type: "button", class: "secondary" }, on: { click: () => app.show(safetyScreen(id, name)) } }, t("action.safety_code")),
+          app.status.network ? h("button", { attrs: { type: "button", class: "secondary" }, on: { click: () => app.show(callScreen(id, name, null)) } }, t("action.call")) : null,
+        ),
         messages.length ? list : h("p", { attrs: { class: "empty" } }, t("chat.empty")),
         h("form", { attrs: { class: "composer" }, on: { submit: (ev) => void send(ev) } }, input, h("button", { attrs: { type: "submit", class: "primary" } }, t("action.send")), group ? null : picker),
       );

@@ -1,5 +1,5 @@
 // Screen switching, the live status region, human error messages and modal dialogs.
-import { CoreError, type CoreTransport, type Status } from "./core_api.js";
+import { CoreError, type CoreTransport, type Status, type UiEvent } from "./core_api.js";
 import { h } from "./dom.js";
 import { t } from "./i18n.js";
 
@@ -15,7 +15,9 @@ export interface App {
 export interface Screen {
   render(app: App): Promise<HTMLElement>;
   // Called when the core reports new events while this screen is visible.
-  onEvents?(app: App): void;
+  onEvents?(app: App, events: UiEvent[]): void;
+  // Poll the core more often (calls).
+  fastPoll?: boolean;
 }
 
 export function createApp(core: CoreTransport, status: Status, root: HTMLElement, live: HTMLElement): App {
@@ -56,10 +58,6 @@ export function createApp(core: CoreTransport, status: Status, root: HTMLElement
     }
   }
   return app;
-}
-
-export function onEvents(app: App, screen: Screen): void {
-  screen.onEvents?.(app);
 }
 
 // A modal dialog with a message and buttons; resolves with the chosen button's value.

@@ -2,12 +2,15 @@
 //! moves envelopes (see flink-core for the network glue).
 #![forbid(unsafe_code)]
 
+mod call_frames;
+mod call_session;
 mod chat_error;
 mod chat_event;
 mod display_text;
 mod file_name;
 mod invite_link;
 mod messenger;
+mod messenger_calls;
 mod messenger_contacts;
 mod messenger_devices;
 mod messenger_groups;
@@ -17,6 +20,8 @@ mod messenger_settings;
 mod outgoing_envelope;
 mod signal_store;
 
+pub use call_frames::{CALL_KEY_GENERATIONS_KEPT, CallFrames, FrameKind};
+pub use call_session::{CallSession, call_sender_index};
 pub use chat_error::ChatError;
 pub use chat_event::ChatEvent;
 pub use display_text::{sanitize_display_name, strip_unsafe_chars};

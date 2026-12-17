@@ -132,3 +132,77 @@ impl WebCore {
             .map_err(|_| fail(UiError::Failed))
     }
 }
+
+/// Frame encryption for one call inside the page's RTCRtpScriptTransform worker (spec section
+/// 4). Frame kinds: 0 audio, 1 video key frame, 2 video delta frame.
+#[wasm_bindgen]
+pub struct CallFrameTransform {
+    frames: flink_chat::CallFrames,
+}
+
+fn frame_kind(kind: u8) -> Result<flink_chat::FrameKind, JsValue> {
+    match kind {
+        0 => Ok(flink_chat::FrameKind::Audio),
+        1 => Ok(flink_chat::FrameKind::VideoKey),
+        2 => Ok(flink_chat::FrameKind::VideoDelta),
+        _ => Err(fail(UiError::NotAllowed)),
+    }
+}
+
+fn secret32(bytes: &[u8]) -> Result<flink_crypto::SecretBytes<32>, JsValue> {
+    flink_crypto::SecretBytes::try_from_slice(bytes).ok_or_else(|| fail(UiError::NotAllowed))
+}
+
+#[wasm_bindgen]
+impl CallFrameTransform {
+    #[wasm_bindgen(constructor)]
+    pub fn new(call_id: &[u8]) -> Result<CallFrameTransform, JsValue> {
+        let id = <[u8; 16]>::try_from(call_id).map_err(|_| fail(UiError::NotAllowed))?;
+        Ok(Self {
+            frames: flink_chat::CallFrames::new(id),
+        })
+    }
+
+    pub fn set_own_key(
+        &mut self,
+        secret: &[u8],
+        sender_index: u32,
+        generation: u32,
+    ) -> Result<(), JsValue> {
+        self.frames
+            .set_own_key(&secret32(secret)?, sender_index, generation)
+            .map_err(|_| fail(UiError::Failed))
+    }
+
+    pub fn add_peer_key(
+        &mut self,
+        sender_index: u32,
+        generation: u32,
+        secret: &[u8],
+    ) -> Result<(), JsValue> {
+        self.frames
+            .add_peer_key(sender_index, generation, &secret32(secret)?)
+            .map_err(|_| fail(UiError::Failed))
+    }
+
+    pub fn remove_peer(&mut self, sender_index: u32) {
+        self.frames.remove_peer(sender_index);
+    }
+
+    pub fn encrypt(&mut self, kind: u8, frame: &[u8]) -> Result<Vec<u8>, JsValue> {
+        self.frames
+            .encrypt(frame_kind(kind)?, frame)
+            .map_err(|_| fail(UiError::Failed))
+    }
+
+    pub fn decrypt(
+        &mut self,
+        sender_index: u32,
+        kind: u8,
+        frame: &[u8],
+    ) -> Result<Vec<u8>, JsValue> {
+        self.frames
+            .decrypt(sender_index, frame_kind(kind)?, frame)
+            .map_err(|_| fail(UiError::Failed))
+    }
+}

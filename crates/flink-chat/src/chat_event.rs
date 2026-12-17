@@ -55,7 +55,12 @@ pub enum ChatEvent {
         size: u64,
         manifest: Box<flink_types::pb::FileManifest>,
     },
-    /// Any other content kind (calls) for later layers.
+    /// A call signalling message from an accepted contact (offer, answer, ICE, rekey, hangup).
+    Call {
+        account_id: [u8; 32],
+        signal: Box<flink_types::pb::CallSignal>,
+    },
+    /// Any other content kind for later layers.
     Other {
         account_id: [u8; 32],
         content: Vec<u8>,

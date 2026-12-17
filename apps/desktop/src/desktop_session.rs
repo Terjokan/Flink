@@ -9,20 +9,23 @@ use std::time::Duration;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
-use flink_chat::Messenger;
+use flink_chat::{CallSession, ChatEvent, Messenger};
 use flink_core::{FlinkClient, SharedBlobs, now_unix};
 use flink_mailbox::{BlobHolder, BlobHolderConfig};
 use flink_net::{Multiaddr, NetConfig, PeerId, identity};
 use flink_store::{
     KeyProtection, SqlStore, Store, StoreError, Table, create_database_key, load_database_key,
 };
+use flink_types::pb;
 use flink_ui_bridge::{UiError, UiEventView, event_view};
 
 const NODE_KEY: &[u8] = b"desktop:node_key";
 const DB_FILE: &str = "flink.db";
 const KEY_FILE: &str = "flink.key";
-const RECEIVE_EVERY: Duration = Duration::from_secs(2);
-const ANNOUNCE_EVERY_TICKS: u32 = 900;
+/// Direct deliveries (call signalling) are processed every tick, mailboxes every 8th.
+const RECEIVE_EVERY: Duration = Duration::from_millis(250);
+const MAILBOX_EVERY_TICKS: u32 = 8;
+const ANNOUNCE_EVERY_TICKS: u32 = 7200;
 /// Local blob store for files this device sends.
 const BLOB_QUOTA: u64 = 8 << 30;
 
@@ -32,6 +35,41 @@ pub struct Session {
     pub events: Vec<UiEventView>,
     /// Downloads saved in this run: (chat, message) -> path.
     pub saved: HashMap<([u8; 32], Vec<u8>), PathBuf>,
+    /// Calls we are in, by call id.
+    pub calls: HashMap<[u8; 16], CallSession>,
+    /// Offers not answered yet: call id -> (caller, offer).
+    pub offers: HashMap<[u8; 16], ([u8; 32], pb::CallSignal)>,
+}
+
+/// Unanswered offers kept at most (a flood of offers cannot grow memory).
+const MAX_PENDING_OFFERS: usize = 16;
+
+impl Session {
+    /// Keeps offers until answered or hung up; forgets calls the other side ended.
+    fn track_call(&mut self, e: &ChatEvent) {
+        let ChatEvent::Call { account_id, signal } = e else {
+            return;
+        };
+        let Ok(id) = <[u8; 16]>::try_from(signal.call_id.as_slice()) else {
+            return;
+        };
+        match signal.kind {
+            Some(pb::call_signal::Kind::OfferSdp(_)) if self.offers.len() < MAX_PENDING_OFFERS => {
+                self.offers.insert(id, (*account_id, (**signal).clone()));
+            }
+            Some(pb::call_signal::Kind::Hangup(_)) => {
+                self.offers.remove(&id);
+                if self
+                    .calls
+                    .get(&id)
+                    .is_some_and(|c| c.participants.len() <= 2)
+                {
+                    self.calls.remove(&id);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// One UI command for the core thread.
@@ -185,10 +223,18 @@ impl Host {
             return;
         };
         let now = now_unix();
-        match s.client.receive(now).await {
-            Ok(events) => s.events.extend(events.iter().filter_map(event_view)),
-            Err(e) => tracing::debug!(event = "desktop.receive_failed", error = %e),
+        let events = if n.is_multiple_of(MAILBOX_EVERY_TICKS) {
+            s.client.receive(now).await.unwrap_or_else(|e| {
+                tracing::debug!(event = "desktop.receive_failed", error = %e);
+                Vec::new()
+            })
+        } else {
+            s.client.receive_direct(now).await
+        };
+        for e in &events {
+            s.track_call(e);
         }
+        s.events.extend(events.iter().filter_map(event_view));
         if n.is_multiple_of(ANNOUNCE_EVERY_TICKS) {
             let _ = s.client.announce(now).await;
             let _ = s.client.sync_sessions(now).await;
@@ -257,6 +303,8 @@ impl Host {
             invite: None,
             events: Vec::new(),
             saved: HashMap::new(),
+            calls: HashMap::new(),
+            offers: HashMap::new(),
         });
         Ok(())
     }

@@ -1,8 +1,8 @@
 use crate::limits::{
     DEVICE_ID_LEN, ED25519_PUBLIC_LEN, ED25519_SIGNATURE_LEN, HASH_LEN, KYBER_1024_CIPHERTEXT_LEN,
     KYBER_1024_PUBLIC_LEN, MASTER_SET_SIZE, MAX_ACCOUNT_DEVICES, MAX_ARTIFACTS, MAX_AUDIT_ROOTS,
-    MAX_BOOTSTRAP_NODES, MAX_CHAT_CONTENT, MAX_CHUNK_CIPHERTEXT, MAX_CHUNKS, MAX_DELETE_IDS,
-    MAX_DISPLAY_NAME, MAX_FETCH_ENVELOPES, MAX_FILE_NAME, MAX_FILE_SIZE, MAX_FRAME,
+    MAX_BOOTSTRAP_NODES, MAX_CALL_PARTICIPANTS, MAX_CHAT_CONTENT, MAX_CHUNK_CIPHERTEXT, MAX_CHUNKS,
+    MAX_DELETE_IDS, MAX_DISPLAY_NAME, MAX_FETCH_ENVELOPES, MAX_FILE_NAME, MAX_FILE_SIZE, MAX_FRAME,
     MAX_GROUP_DEVICES, MAX_GROUP_MEMBERS, MAX_GROUP_TITLE, MAX_HOLDERS, MAX_INVITE,
     MAX_MAILBOX_RESPONSE, MAX_MANIFEST, MAX_MASTER_SIGNATURES, MAX_MASTER_SIGNED, MAX_MIME,
     MAX_MIRRORS, MAX_NONCE, MAX_POW_NONCE, MAX_PROOF, MAX_RECEIPT_IDS, MAX_REGISTRY_VALUE,
@@ -563,10 +563,18 @@ impl Validate for pb::ChatContent {
             Body::SenderKeyDistribution(d) => max_len("sender key", d.len(), 4096),
             Body::Call(c) => {
                 exact("call_id", &c.call_id, 16)?;
+                exact_or_empty("frame_secret", &c.frame_secret, HASH_LEN)?;
+                max_len("participants", c.participants.len(), MAX_CALL_PARTICIPANTS)?;
+                for p in &c.participants {
+                    exact("participant", p, HASH_LEN)?;
+                }
+                if usize::try_from(c.sender_index).map_or(true, |i| i >= MAX_CALL_PARTICIPANTS) {
+                    return Err(WireError::Limit("sender_index"));
+                }
                 match required("call kind", c.kind.as_ref())? {
                     Kind::OfferSdp(s) | Kind::AnswerSdp(s) => max_len("sdp", s.len(), MAX_SDP),
                     Kind::IceCandidate(s) => max_len("ice", s.len(), 1024),
-                    Kind::Hangup(_) => Ok(()),
+                    Kind::Hangup(_) | Kind::Rekey(_) => Ok(()),
                 }
             }
             Body::MailboxUpdate(m) => {

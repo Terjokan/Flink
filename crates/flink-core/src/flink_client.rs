@@ -422,6 +422,17 @@ impl<S: Store> FlinkClient<S> {
         Ok(id)
     }
 
+    /// Sends one call signalling message (end-to-end encrypted, direct when possible).
+    pub async fn send_call_signal(
+        &mut self,
+        to: &[u8; 32],
+        signal: pb::CallSignal,
+        now: u64,
+    ) -> Result<(), CoreError> {
+        let out = self.messenger.send_call_signal(to, signal, now).await?;
+        self.deliver_all(out).await
+    }
+
     async fn deliver_all(&self, out: Vec<OutgoingEnvelope>) -> Result<(), CoreError> {
         for e in out {
             self.deliver(&e).await?;
@@ -501,15 +512,21 @@ impl<S: Store> FlinkClient<S> {
     /// Fetched envelopes are deleted at every holder once processed.
     pub async fn receive(&mut self, now: u64) -> Result<Vec<ChatEvent>, CoreError> {
         let mut events = self.receive_direct(now).await;
+        let mut from_mailboxes = Vec::new();
         for contact in [false, true] {
-            events.extend(self.receive_mailbox(contact, now).await?);
+            from_mailboxes.extend(self.receive_mailbox(contact, now).await?);
         }
-        for e in &events {
+        self.record_events(&from_mailboxes, now).await;
+        events.extend(from_mailboxes);
+        Ok(events)
+    }
+
+    async fn record_events(&self, events: &[ChatEvent], now: u64) {
+        for e in events {
             if let Err(err) = self.record_event(e, now).await {
                 tracing::warn!(event = "client.history_failed", error = %err);
             }
         }
-        Ok(events)
     }
 
     /// Keeps messages, file offers and delivery marks in the local history.
@@ -560,7 +577,7 @@ impl<S: Store> FlinkClient<S> {
         Ok(())
     }
 
-    /// Processes queued direct deliveries.
+    /// Processes queued direct deliveries (and keeps them in the history).
     pub async fn receive_direct(&mut self, now: u64) -> Vec<ChatEvent> {
         let mut events = Vec::new();
         while let Ok(frame) = self.direct.try_recv() {
@@ -569,6 +586,7 @@ impl<S: Store> FlinkClient<S> {
                 Err(e) => tracing::debug!(event = "client.direct_refused", error = %e),
             }
         }
+        self.record_events(&events, now).await;
         events
     }
 

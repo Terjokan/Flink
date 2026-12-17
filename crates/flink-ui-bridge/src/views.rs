@@ -67,11 +67,39 @@ pub struct SavedFileView {
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum UiEventView {
-    ContactRequest { id: String, name: String },
-    ContactReady { id: String },
-    Message { chat: String },
-    Delivered { chat: String },
-    Group { id: String },
-    File { chat: String, name: String },
+    ContactRequest {
+        id: String,
+        name: String,
+    },
+    ContactReady {
+        id: String,
+    },
+    Message {
+        chat: String,
+    },
+    Delivered {
+        chat: String,
+    },
+    Group {
+        id: String,
+    },
+    File {
+        chat: String,
+        name: String,
+    },
+    /// Call signalling. `secret` is the sender's frame secret (base64) for the page's
+    /// frame-transform worker; empty for ICE and hangup.
+    #[serde(rename_all = "camelCase")]
+    Call {
+        chat: String,
+        call_id: String,
+        signal: &'static str,
+        sdp: String,
+        candidate: String,
+        sender_index: u32,
+        generation: u32,
+        secret: String,
+        relay_only: bool,
+    },
     Revoked,
 }

@@ -326,6 +326,12 @@ impl<S: Store> Messenger<S> {
                 size: f.size,
                 manifest: Box::new(f),
             }]),
+            (Body::Call(c), Origin::Contact(_)) if accepted && content.group_id.is_empty() => {
+                Ok(vec![ChatEvent::Call {
+                    account_id: id,
+                    signal: Box::new(c),
+                }])
+            }
             (Body::Receipt(r), Origin::Contact(_)) => {
                 let ids = r
                     .message_ids

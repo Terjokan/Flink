@@ -71,3 +71,7 @@ details > summary { list-style: none; }
 details > summary::-webkit-details-marker { display: none; }
 details > summary::before { content: "\25B8"; display: inline-block; width: 1.25rem; }
 details[open] > summary::before { content: "\25BE"; }
+.videos { display: grid; grid-template-columns: 3fr 1fr; gap: 0.5rem; align-items: start; }
+.videos video { width: 100%; background: #000; border-radius: 10px; aspect-ratio: 4 / 3; }
+button.danger { background: #b3261e; border-color: #b3261e; color: #fff; }
+.call-status { font-weight: 600; }

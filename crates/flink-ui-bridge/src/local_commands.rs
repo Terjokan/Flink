@@ -211,7 +211,30 @@ pub fn event_view(e: &ChatEvent) -> Option<UiEventView> {
             chat: hex(account_id),
             name: name.clone(),
         },
+        ChatEvent::Call { account_id, signal } => call_event(account_id, signal)?,
         ChatEvent::ThisDeviceRevoked => UiEventView::Revoked,
         ChatEvent::DevicesChanged { .. } | ChatEvent::Other { .. } => return None,
+    })
+}
+
+fn call_event(from: &[u8; 32], s: &pb::CallSignal) -> Option<UiEventView> {
+    use pb::call_signal::Kind;
+    let (signal, sdp, candidate) = match s.kind.as_ref()? {
+        Kind::OfferSdp(x) => ("offer", x.clone(), String::new()),
+        Kind::AnswerSdp(x) => ("answer", x.clone(), String::new()),
+        Kind::IceCandidate(x) => ("ice", String::new(), x.clone()),
+        Kind::Rekey(_) => ("rekey", String::new(), String::new()),
+        Kind::Hangup(_) => ("hangup", String::new(), String::new()),
+    };
+    Some(UiEventView::Call {
+        chat: hex(from),
+        call_id: hex(&s.call_id),
+        signal,
+        sdp,
+        candidate,
+        sender_index: s.sender_index,
+        generation: s.key_generation,
+        secret: data_encoding::BASE64.encode(&s.frame_secret),
+        relay_only: s.relay_only,
     })
 }
