@@ -34,7 +34,7 @@ worktree of the commit.
 | M10 Desktop and browser UI | partly done: desktop complete for 1:1 and groups; browser without networking (OQ-027); UI checklist 22 PASS, 6 PARTIAL, 4 UNIMPLEMENTED, 1 FAIL (QR density, OQ-012) | gate cd6b126: test step FAIL (disk full, no test ran); covered by gate 6ae52a9, all PASS |
 | M11 Calls | partly done: 1:1 calls with frame encryption, tested in the browser loopback; no call between two real machines (CALL_CHECKLIST: 8 of 10 items not done or partial); Linux desktop webview has WebRTC off (OQ-033); no TURN (OQ-035); group calls not in the UI (OQ-032) | gate 6ae52a9, all PASS |
 | M12 Release system | partly done: manifests, 5-of-9, rotation, ceremony tool, DHT distribution, desktop status; no HTTPS mirrors, no installer download, no PWA service worker (OQ-036) | gate 6ae52a9, all PASS, every M12 gate case tested |
-| M13 Hardening and documents | PENDING | PENDING |
+| M13 Hardening and documents | done with misses: threat model reviewed (one rule violation found and fixed, D-058; review gaps recorded as OQ-040 to OQ-046); 30-minute fuzz of all 12 targets, no crash; two reproducible builds match (host mode only, OQ-039); all documents written; performance measured: memory and first cold start miss their targets (OQ-047), call set-up not measured | gate 9c990ab, all PASS |
 
 ## 2. Deviations from the specification
 

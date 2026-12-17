@@ -147,3 +147,26 @@ ceremony end to end and a manifest over the DHT. The CSP step ran the Playwright
 (UI rendering of injected strings, call loopback with frame encryption). The release-key step
 checked that a release build with the test master set fails. Fuzz smoke: 12 targets x 60 s,
 no crash. This gate covers M10, whose own gate (cd6b126) ran no tests.
+
+## M13 final gate, commit 9c990ab (2026-12-17)
+
+Command: `bash scripts/gate.sh 9c990ab`. All 11 steps PASS:
+
+```
+PASS  cargo fmt --check
+PASS  cargo clippy -D warnings
+PASS  cargo test
+PASS  cargo deny
+PASS  cargo audit
+PASS  cargo vet
+PASS  cargo geiger report
+PASS  fuzz smoke (60s per target)
+PASS  typescript type check
+PASS  UI CSP check
+PASS  release key set is not the test set
+```
+
+151 tests passed, 0 failed (the latency measurement is ignored by default and was run
+separately). This commit contains the M13 domain-separation fix (D-058). The 30-minute fuzz
+runs (all 12 targets, no crash) and the reproducible build comparison ran on d7a19e6; the
+only code change after it is the latency test helper.
