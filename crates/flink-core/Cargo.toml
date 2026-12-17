@@ -17,6 +17,7 @@ flink-store = { workspace = true }
 flink-net = { workspace = true }
 flink-mailbox = { workspace = true }
 flink-chat = { workspace = true }
+flink-registry = { workspace = true }
 tokio = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }

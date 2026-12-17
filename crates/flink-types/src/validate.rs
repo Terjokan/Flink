@@ -306,6 +306,10 @@ impl Validate for pb::Manifest {
             check_hybrid_key(k)?;
         }
         max_len("witness_keys", self.witness_keys.len(), MAX_WITNESSES)?;
+        exact_or_empty("registry_vrf_key", &self.registry_vrf_key, 32)?;
+        if usize::try_from(self.witness_threshold).map_or(true, |t| t > self.witness_keys.len()) {
+            return Err(WireError::Limit("witness_threshold"));
+        }
         self.witness_keys.iter().try_for_each(check_hybrid_key)?;
         max_len("turn_servers", self.turn_servers.len(), MAX_TURN_SERVERS)?;
         for t in &self.turn_servers {
@@ -355,12 +359,7 @@ impl Validate for pb::NameClaim {
 }
 
 fn check_signed_root(r: &pb::SignedEpochRoot) -> Result<(), WireError> {
-    let root = required("root", r.root.as_ref())?;
-    exact("root_hash", &root.root_hash, HASH_LEN)?;
-    check_hybrid_sig(required(
-        "registry_signature",
-        r.registry_signature.as_ref(),
-    )?)?;
+    pb::SignedObject::validate(required("root", r.root.as_ref())?)?;
     max_len("witnesses", r.witnesses.len(), MAX_WITNESSES)?;
     for w in &r.witnesses {
         check_hybrid_sig(required("witness signature", w.signature.as_ref())?)?;
@@ -377,9 +376,28 @@ impl Validate for pb::EpochRoot {
 
 impl Validate for pb::SignedEpochRoot {
     const MAX_ENCODED: usize =
-        (MAX_WITNESSES + 1) * (ED25519_SIGNATURE_LEN + ML_DSA_65_SIGNATURE_LEN + 16) + 128;
+        (MAX_WITNESSES + 1) * (ED25519_SIGNATURE_LEN + ML_DSA_65_SIGNATURE_LEN + 16) + 256;
     fn validate(&self) -> Result<(), WireError> {
         check_signed_root(self)
+    }
+}
+
+impl Validate for pb::RegistryEntry {
+    const MAX_ENCODED: usize = MAX_REGISTRY_VALUE;
+    fn validate(&self) -> Result<(), WireError> {
+        check_hybrid_key(required("account_key", self.account_key.as_ref())?)?;
+        if let Some(c) = &self.claim {
+            pb::SignedObject::validate(c)?;
+        }
+        Ok(())
+    }
+}
+
+impl Validate for pb::ClaimRequest {
+    const MAX_ENCODED: usize = MAX_REGISTRY_VALUE;
+    fn validate(&self) -> Result<(), WireError> {
+        check_hybrid_key(required("account_key", self.account_key.as_ref())?)?;
+        pb::SignedObject::validate(required("claim", self.claim.as_ref())?)
     }
 }
 
@@ -394,8 +412,7 @@ impl Validate for pb::LookupResponse {
     const MAX_ENCODED: usize = MAX_PROOF + 64 * 1024;
     fn validate(&self) -> Result<(), WireError> {
         check_signed_root(required("root", self.root.as_ref())?)?;
-        max_len("lookup_proof", self.lookup_proof.len(), MAX_PROOF)?;
-        max_len("value", self.value.len(), MAX_REGISTRY_VALUE)
+        max_len("lookup_proof", self.lookup_proof.len(), MAX_PROOF)
     }
 }
 
@@ -410,11 +427,41 @@ impl Validate for pb::AuditRequest {
 }
 
 impl Validate for pb::AuditResponse {
-    const MAX_ENCODED: usize = MAX_PROOF + MAX_AUDIT_ROOTS * 4096;
+    const MAX_ENCODED: usize = MAX_PROOF + MAX_AUDIT_ROOTS * 64 * 1024;
     fn validate(&self) -> Result<(), WireError> {
         max_len("roots", self.roots.len(), MAX_AUDIT_ROOTS)?;
         self.roots.iter().try_for_each(check_signed_root)?;
         max_len("append_only_proof", self.append_only_proof.len(), MAX_PROOF)
+    }
+}
+
+impl Validate for pb::RegistryRequest {
+    const MAX_ENCODED: usize = MAX_REGISTRY_VALUE + 64;
+    fn validate(&self) -> Result<(), WireError> {
+        use pb::registry_request::Request;
+        match &self.request {
+            Some(Request::Claim(c)) => c.validate(),
+            Some(Request::Lookup(l)) => l.validate(),
+            Some(Request::Audit(a)) => a.validate(),
+            Some(Request::Latest(_)) => Ok(()),
+            None => Err(WireError::Limit("request")),
+        }
+    }
+}
+
+impl Validate for pb::RegistryResponse {
+    const MAX_ENCODED: usize = pb::AuditResponse::MAX_ENCODED + 1024;
+    fn validate(&self) -> Result<(), WireError> {
+        if let Some(l) = &self.lookup {
+            l.validate()?;
+        }
+        if let Some(a) = &self.audit {
+            a.validate()?;
+        }
+        if let Some(r) = &self.latest {
+            check_signed_root(r)?;
+        }
+        Ok(())
     }
 }
 

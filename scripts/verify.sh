@@ -56,7 +56,7 @@ step_fuzz() {
     targets=$(cd fuzz && cargo +nightly fuzz list)
     for t in $targets; do
         echo "fuzz smoke: $t (${FUZZ_SECONDS}s)"
-        (cd fuzz && cargo +nightly fuzz run "$t" -- -max_total_time="$FUZZ_SECONDS" -rss_limit_mb=2048) || return 1
+        (cd fuzz && RUSTFLAGS='--cfg curve25519_dalek_backend="serial"' cargo +nightly fuzz run "$t" -- -max_total_time="$FUZZ_SECONDS" -rss_limit_mb=2048) || return 1
     done
 }
 

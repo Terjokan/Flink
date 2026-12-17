@@ -35,11 +35,16 @@ pub enum Context {
     NodePow,
     MailboxOwnerEd25519Seed,
     MailboxOwnerMlDsaSeed,
+    RegistryEd25519Seed,
+    RegistryMlDsaSeed,
+    RegistryVrfSeed,
+    WitnessEd25519Seed,
+    WitnessMlDsaSeed,
 }
 
 impl Context {
     /// Every context, for the uniqueness test.
-    pub const ALL: [Context; 33] = [
+    pub const ALL: [Context; 38] = [
         Self::AccountEd25519Seed,
         Self::AccountMlDsaSeed,
         Self::DeviceEd25519Seed,
@@ -73,6 +78,11 @@ impl Context {
         Self::NodePow,
         Self::MailboxOwnerEd25519Seed,
         Self::MailboxOwnerMlDsaSeed,
+        Self::RegistryEd25519Seed,
+        Self::RegistryMlDsaSeed,
+        Self::RegistryVrfSeed,
+        Self::WitnessEd25519Seed,
+        Self::WitnessMlDsaSeed,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -110,6 +120,11 @@ impl Context {
             Self::NodePow => "flink/v1/node-pow",
             Self::MailboxOwnerEd25519Seed => "flink/v1/mailbox-owner-ed25519-seed",
             Self::MailboxOwnerMlDsaSeed => "flink/v1/mailbox-owner-ml-dsa-65-seed",
+            Self::RegistryEd25519Seed => "flink/v1/registry-ed25519-seed",
+            Self::RegistryMlDsaSeed => "flink/v1/registry-ml-dsa-65-seed",
+            Self::RegistryVrfSeed => "flink/v1/registry-vrf-seed",
+            Self::WitnessEd25519Seed => "flink/v1/witness-ed25519-seed",
+            Self::WitnessMlDsaSeed => "flink/v1/witness-ml-dsa-65-seed",
         }
     }
 

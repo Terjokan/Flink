@@ -34,6 +34,20 @@ impl HybridSigningKey {
         )
     }
 
+    /// Registry epoch-root signing key (registry operator's seed).
+    pub fn registry_from_seed(seed: &SecretBytes<32>) -> Result<Self, CryptoError> {
+        Self::from_seed(
+            seed,
+            Context::RegistryEd25519Seed,
+            Context::RegistryMlDsaSeed,
+        )
+    }
+
+    /// Witness co-signing key (witness operator's seed).
+    pub fn witness_from_seed(seed: &SecretBytes<32>) -> Result<Self, CryptoError> {
+        Self::from_seed(seed, Context::WitnessEd25519Seed, Context::WitnessMlDsaSeed)
+    }
+
     fn from_seed(
         seed: &SecretBytes<32>,
         ed_ctx: Context,

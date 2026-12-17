@@ -45,6 +45,10 @@ message Manifest {
   repeated string relay_hosts = 15;
   // Master set this manifest is signed by.
   uint64 master_set_id = 16;
+  // akd VRF public key of the registry (Ed25519 point, 32 bytes).
+  bytes registry_vrf_key = 17;
+  // Witness co-signatures a client requires on an epoch root.
+  uint32 witness_threshold = 18;
 }
 
 message MasterSignature {

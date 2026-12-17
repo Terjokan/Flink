@@ -43,7 +43,9 @@ pub const MAX_MASTER_SIGNATURES: usize = 9;
 pub const NAME_MIN: usize = 3;
 pub const NAME_MAX: usize = 32;
 pub const MAX_PROOF: usize = 512 * 1024;
-pub const MAX_REGISTRY_VALUE: usize = 4096;
+/// A registry entry holds the hybrid account key twice (outside and inside the signed claim)
+/// and an ML-DSA-65 signature: about 7.5 KiB.
+pub const MAX_REGISTRY_VALUE: usize = 16 * 1024;
 pub const MAX_AUDIT_ROOTS: usize = 1024;
 
 pub const MAX_TEXT: usize = 16 * 1024;

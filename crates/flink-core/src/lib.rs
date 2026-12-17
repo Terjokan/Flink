@@ -10,9 +10,11 @@
 
 mod core_error;
 mod flink_client;
+mod registry_gossip;
 
 pub use core_error::CoreError;
 pub use flink_client::{FlinkClient, now_unix, presence_key};
+pub use registry_gossip::{check_peer_roots, publish_seen_root, root_gossip_key};
 
 /// Thread stack size for every thread that runs core futures: hybrid ML-DSA keys and libsignal
 /// session futures need more than the 2 MiB default in debug builds (D-032).

@@ -17,29 +17,43 @@ message EpochRoot {
   uint64 published_at = 3;
 }
 
-// Registry and witness signatures over an EpochRoot.
+// An epoch root as the registry signed it (SignedObject of EpochRoot, signed epoch = epoch),
+// with witness co-signatures over the same body.
 message SignedEpochRoot {
-  EpochRoot root = 1;
-  HybridSignature registry_signature = 2;
-  repeated WitnessSignature witnesses = 3;
+  SignedObject root = 1;
+  repeated WitnessSignature witnesses = 2;
 }
 
+// Signature of a pinned witness (context flink/v1/witness-epoch-root) over the registry's
+// EpochRoot body, made only after the witness checked the append-only proof.
 message WitnessSignature {
   uint32 witness_index = 1;
   HybridSignature signature = 2;
 }
 
+// The akd value stored under a name. The account key is outside the signed claim so the claim
+// signature can be checked before the claim is parsed.
+message RegistryEntry {
+  HybridPublicKey account_key = 1;
+  // SignedObject(NameClaim) signed by account_key. Empty for a released name.
+  SignedObject claim = 2;
+  // Unix seconds: the entry is not used before this (24 h after it entered the log).
+  uint64 activates_at = 3;
+}
+
+message ClaimRequest {
+  HybridPublicKey account_key = 1;
+  SignedObject claim = 2;
+}
+
 message LookupRequest {
   string name = 1;
-  uint64 epoch = 2;
 }
 
 message LookupResponse {
   SignedEpochRoot root = 1;
   // akd lookup proof in akd's own protobuf encoding.
   bytes lookup_proof = 2;
-  bytes value = 3;
-  uint64 activates_at = 4;
 }
 
 message AuditRequest {
@@ -48,7 +62,25 @@ message AuditRequest {
 }
 
 message AuditResponse {
+  // Signed roots for from_epoch..=to_epoch.
   repeated SignedEpochRoot roots = 1;
-  // akd append-only proof between the two epochs.
+  // akd append-only proof between the two epochs, akd protobuf encoding.
   bytes append_only_proof = 2;
+}
+
+message RegistryRequest {
+  oneof request {
+    ClaimRequest claim = 1;
+    LookupRequest lookup = 2;
+    AuditRequest audit = 3;
+    // Latest signed root (any value).
+    bool latest = 4;
+  }
+}
+
+message RegistryResponse {
+  uint32 status = 1;
+  LookupResponse lookup = 2;
+  AuditResponse audit = 3;
+  SignedEpochRoot latest = 4;
 }

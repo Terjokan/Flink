@@ -1,0 +1,5 @@
+# Same exception as deny.toml (D-038, OQ-016): curve25519-dalek 4.1.3's AVX-512 backend is only
+# compiled with nightly; product builds use the pinned stable toolchain and fuzz builds force the
+# serial backend.
+[advisories]
+ignore = ["RUSTSEC-2026-0620"]

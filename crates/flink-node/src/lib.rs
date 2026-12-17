@@ -67,3 +67,50 @@ async fn serve(mut inbound: mpsc::Receiver<InboundRequest>, holder: Arc<Mutex<Ma
         }
     }
 }
+
+/// Starts a registry operator node: serves claims, lookups, audits and the latest root over
+/// `RpcKind::Registry` and publishes a new epoch every `epoch_secs` when claims are pending.
+/// Witness co-signing runs out of band (witness operators fetch audits and return signatures).
+//TODO: rate-limit claims per IP range, not per peer id (peer ids cost only the node-id proof of work).
+pub async fn start_registry_node(
+    config: NetConfig,
+    server: flink_registry::RegistryServer,
+    epoch_secs: u64,
+) -> Result<
+    (
+        NodeHandle,
+        Arc<tokio::sync::Mutex<flink_registry::RegistryServer>>,
+    ),
+    NetError,
+> {
+    let (handle, inbound) = start_node(config).await?;
+    let server = Arc::new(tokio::sync::Mutex::new(server));
+    tokio::spawn(serve_registry(inbound, server.clone(), epoch_secs));
+    Ok((handle, server))
+}
+
+async fn serve_registry(
+    mut inbound: mpsc::Receiver<InboundRequest>,
+    server: Arc<tokio::sync::Mutex<flink_registry::RegistryServer>>,
+    epoch_secs: u64,
+) {
+    let mut tick = tokio::time::interval(Duration::from_secs(epoch_secs.max(1)));
+    loop {
+        tokio::select! {
+            req = inbound.recv() => {
+                let Some(req) = req else { break };
+                if req.kind != RpcKind::Registry {
+                    continue;
+                }
+                let source = req.peer.to_bytes();
+                let response = server.lock().await.handle_request(&req.payload, &source, now_unix()).await;
+                req.respond(response).await;
+            }
+            _ = tick.tick() => {
+                if let Err(e) = server.lock().await.publish_epoch(now_unix()).await {
+                    tracing::warn!(event = "registry.publish_failed", error = %e);
+                }
+            }
+        }
+    }
+}

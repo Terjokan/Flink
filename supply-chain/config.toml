@@ -36,6 +36,14 @@ criteria = "safe-to-deploy"
 version = "1.1.5"
 criteria = "safe-to-deploy"
 
+[[exemptions.akd]]
+version = "0.13.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.akd_core]]
+version = "0.13.0"
+criteria = "safe-to-deploy"
+
 [[exemptions.android_system_properties]]
 version = "0.1.7"
 criteria = "safe-to-deploy"
@@ -265,6 +273,10 @@ version = "2.5.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.const-oid]]
+version = "0.9.6"
+criteria = "safe-to-deploy"
+
+[[exemptions.const-oid]]
 version = "0.10.3"
 criteria = "safe-to-deploy"
 
@@ -357,11 +369,19 @@ version = "0.4.9"
 criteria = "safe-to-deploy"
 
 [[exemptions.curve25519-dalek]]
+version = "4.1.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.curve25519-dalek]]
 version = "5.1.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.curve25519-dalek-derive]]
 version = "0.1.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.dashmap]]
+version = "5.5.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.data-encoding]]
@@ -413,7 +433,15 @@ version = "1.0.11"
 criteria = "safe-to-deploy"
 
 [[exemptions.ed25519]]
+version = "2.2.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.ed25519]]
 version = "3.0.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.ed25519-dalek]]
+version = "2.2.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.ed25519-dalek]]
@@ -549,6 +577,10 @@ version = "0.4.21"
 criteria = "safe-to-deploy"
 
 [[exemptions.hashbrown]]
+version = "0.14.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.hashbrown]]
 version = "0.15.5"
 criteria = "safe-to-deploy"
 
@@ -622,6 +654,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.hmac]]
 version = "0.13.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.home]]
+version = "0.5.12"
 criteria = "safe-to-deploy"
 
 [[exemptions.hpke-rs]]
@@ -957,6 +993,10 @@ version = "0.41.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.linux-raw-sys]]
+version = "0.4.15"
+criteria = "safe-to-deploy"
+
+[[exemptions.linux-raw-sys]]
 version = "0.12.1"
 criteria = "safe-to-deploy"
 
@@ -1152,6 +1192,10 @@ criteria = "safe-to-deploy"
 version = "0.2.5"
 criteria = "safe-to-deploy"
 
+[[exemptions.pkcs8]]
+version = "0.10.2"
+criteria = "safe-to-deploy"
+
 [[exemptions.pkg-config]]
 version = "0.3.34"
 criteria = "safe-to-deploy"
@@ -1242,6 +1286,22 @@ criteria = "safe-to-deploy"
 
 [[exemptions.prost-types]]
 version = "0.14.6"
+criteria = "safe-to-deploy"
+
+[[exemptions.protobuf]]
+version = "3.7.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.protobuf-codegen]]
+version = "3.7.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.protobuf-parse]]
+version = "3.7.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.protobuf-support]]
+version = "3.7.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.quinn]]
@@ -1341,6 +1401,10 @@ version = "4.1.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.rustix]]
+version = "0.38.44"
+criteria = "safe-to-deploy"
+
+[[exemptions.rustix]]
 version = "1.1.6"
 criteria = "safe-to-deploy"
 
@@ -1421,6 +1485,10 @@ version = "0.11.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.sha2]]
+version = "0.10.8"
+criteria = "safe-to-deploy"
+
+[[exemptions.sha2]]
 version = "0.11.3"
 criteria = "safe-to-deploy"
 
@@ -1478,6 +1546,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.sorted-vec]]
 version = "0.8.11"
+criteria = "safe-to-deploy"
+
+[[exemptions.spki]]
+version = "0.7.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.sponge-cursor]]
@@ -1668,6 +1740,10 @@ criteria = "safe-to-deploy"
 version = "1.29.3"
 criteria = "safe-to-deploy"
 
+[[exemptions.value-bag]]
+version = "1.14.1"
+criteria = "safe-to-deploy"
+
 [[exemptions.version_check]]
 version = "0.9.5"
 criteria = "safe-to-deploy"
@@ -1706,6 +1782,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.webpki-roots]]
 version = "1.0.12"
+criteria = "safe-to-deploy"
+
+[[exemptions.which]]
+version = "4.3.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.widestring]]
