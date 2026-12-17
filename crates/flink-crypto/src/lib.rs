@@ -38,7 +38,10 @@ pub use prekey_bundle::{PrekeyBundleInfo, verify_prekey_bundle};
 pub use proof_of_work::{pow_solve, pow_valid};
 pub use recovery_code::{decode_recovery_code, encode_recovery_code};
 pub use safety_code::{SAFETY_CODE_DIGITS, safety_code};
-pub use sealed_sender::{SenderContext, UnsealedMessage, seal_message, unseal_message};
+pub use sealed_sender::{
+    SenderContext, UnsealedMessage, UnsealedSender, device_certificate_ref, seal_message,
+    unseal_message,
+};
 pub use secret_bytes::SecretBytes;
 pub use signed_object::{sign_object, verify_object};
 

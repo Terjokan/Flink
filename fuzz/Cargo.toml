@@ -18,6 +18,8 @@ flink-types = { path = "../crates/flink-types" }
 flink-crypto = { path = "../crates/flink-crypto" }
 flink-net = { path = "../crates/flink-net" }
 flink-mailbox = { path = "../crates/flink-mailbox" }
+flink-chat = { path = "../crates/flink-chat" }
+flink-store = { path = "../crates/flink-store" }
 futures = { version = "=0.3.34", features = ["executor"] }
 libp2p = { version = "=0.57.1", default-features = false, features = ["request-response"] }
 
@@ -83,6 +85,13 @@ bench = false
 [[bin]]
 name = "mailbox_requests"
 path = "fuzz_targets/mailbox_requests.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "chat_inputs"
+path = "fuzz_targets/chat_inputs.rs"
 test = false
 doc = false
 bench = false

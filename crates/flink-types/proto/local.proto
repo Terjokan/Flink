@@ -1,0 +1,52 @@
+// Records in the local encrypted store only. Never sent over the network.
+syntax = "proto3";
+package flink.v1;
+
+import "identity.proto";
+
+message DeviceRecord {
+  // SignedObject(DeviceCertificate), verified when stored.
+  SignedObject certificate = 1;
+  string address_name = 2;
+  uint32 signal_device_id = 3;
+  string peer_id = 4;
+  bool revoked = 5;
+}
+
+enum ContactState {
+  CONTACT_STATE_UNSPECIFIED = 0;
+  // We sent our contact request, waiting for their mailbox.
+  CONTACT_STATE_REQUESTED = 1;
+  // They asked; the person has not accepted yet.
+  CONTACT_STATE_PENDING = 2;
+  CONTACT_STATE_ACCEPTED = 3;
+  CONTACT_STATE_BLOCKED = 4;
+}
+
+message ContactRecord {
+  HybridPublicKey account_key = 1;
+  string display_name = 2;
+  ContactState state = 3;
+  bool verified = 4;
+  repeated DeviceRecord devices = 5;
+  // Their mailbox (for sending to them).
+  bytes their_mailbox_secret = 6;
+  bytes their_send_token = 7;
+  repeated string their_holder_hints = 8;
+  // The token we gave them for our mailbox (hash only).
+  bytes our_token_hash = 9;
+  // Their contact-request mailbox and invite token, from their invite.
+  bytes their_contact_mailbox = 10;
+  bytes their_invite_token = 11;
+  uint64 added_at = 12;
+}
+
+message StoredMessage {
+  bytes message_id = 1;
+  bytes chat_id = 2;
+  bool outgoing = 3;
+  uint64 sent_at = 4;
+  uint64 received_at = 5;
+  string text = 6;
+  bool delivered = 7;
+}

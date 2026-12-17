@@ -299,7 +299,7 @@ fn contact_requests_need_pow_and_are_rate_limited() {
     let exp = round_up_to_hour(NOW) + 24;
     let no_pow = create_envelope_frame(&owner.id(), &[0; 32], vec![1; 100], exp, None).unwrap();
     assert_eq!(h.put(&no_pow, NOW), Err(MailboxError::ProofOfWork));
-    let big = create_envelope_frame(&owner.id(), &[0; 32], vec![1; 5000], exp, Some(10)).unwrap();
+    let big = create_envelope_frame(&owner.id(), &[0; 32], vec![1; 17_000], exp, Some(10)).unwrap();
     assert_eq!(h.put(&big, NOW), Err(MailboxError::TooLarge));
     for i in 0..2u8 {
         h.put(

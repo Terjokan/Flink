@@ -27,6 +27,7 @@ crate owners with the project's maintainers. Versions are pinned exactly in `Car
 | getrandom | =0.3.4 | MIT OR Apache-2.0 | https://github.com/rust-random/getrandom | dhardy, github:rust-random:maintainers | 2025-10-14 | 2026-12-17 | OS RNG (approved; 0.3 to match libsignal, D-003) |
 | rand_core | =0.9.5 | MIT OR Apache-2.0 | https://github.com/rust-lang-nursery/rand | dhardy, github:rust-random:maintainers | 2026-01-13 | 2026-12-17 | OS RNG traits for libsignal (approved; D-003) |
 | rand | =0.9.5 | MIT OR Apache-2.0 | https://github.com/rust-random/rand | dhardy, github:rust-random:maintainers | 2026-07-11 | 2026-12-17 | rand 0.9 Rng traits libsignal requires (D-003); non-crypto range sampling |
+| uuid | =1.29.3 | Apache-2.0 OR MIT | https://github.com/uuid-rs/uuid | KodrAus | 2026-11-17 | 2026-12-17 | Sender-key distribution ids: libsignal's `group_encrypt`/`create_sender_key_distribution_message` take `uuid::Uuid`; same version libsignal resolves. No features. |
 | data-encoding | =2.11.1 | MIT | https://github.com/ia0/data-encoding | ia0 | 2026-08-03 | 2026-12-17 | base32/hex for recovery codes and test vectors (encoding only) |
 | futures-executor | =0.3.34 | MIT OR Apache-2.0 | https://github.com/rust-lang/futures-rs | rust-lang-owner | 2026-08-11 | 2026-12-17 | runs libsignal async API in tests and the WASM core (not security relevant) |
 | thiserror | =2.0.21 | MIT OR Apache-2.0 | https://github.com/dtolnay/thiserror | dtolnay | 2026-09-23 | 2026-12-17 | error types (approved) |

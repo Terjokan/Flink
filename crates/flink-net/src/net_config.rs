@@ -8,6 +8,9 @@ pub struct NetConfig {
     pub keypair: Keypair,
     pub listen: Vec<Multiaddr>,
     pub relay_server: bool,
+    /// Full nodes serve the DHT; phones, browsers and plain clients use it only (Kademlia
+    /// client mode) and never enter other nodes' routing tables.
+    pub dht_server: bool,
     pub policy: VersionPolicy,
     /// Node-id proof of work difficulty in bits (production 16; tests lower).
     pub pow_bits: u32,
@@ -26,6 +29,7 @@ impl NetConfig {
             keypair,
             listen,
             relay_server: false,
+            dht_server: true,
             policy: VersionPolicy::new(flink_types::PROTOCOL_VERSION),
             pow_bits: Self::DEFAULT_POW_BITS,
             max_peers_per_ip_range: 4,

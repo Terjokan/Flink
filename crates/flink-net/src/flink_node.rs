@@ -180,6 +180,8 @@ enum Pending {
     Request(oneshot::Sender<Result<Vec<u8>, NetError>>),
 }
 
+const KAD_PROTOCOL: &str = "/flink/kad/1";
+
 struct NodeLoop {
     swarm: Swarm<FlinkBehaviour>,
     config_policy: VersionPolicy,
@@ -192,6 +194,8 @@ struct NodeLoop {
     handshaking: HashMap<PeerId, OutboundRequestId>,
     outbound: HashMap<OutboundRequestId, (PeerId, Pending)>,
     known_addrs: HashMap<PeerId, HashSet<Multiaddr>>,
+    /// Peers whose identify info lists the Flink DHT protocol (DHT servers).
+    dht_servers: HashSet<PeerId>,
     ip_limiter: IpRangeLimiter,
     rate: PeerRateLimiter,
     dials: HashMap<libp2p::swarm::ConnectionId, oneshot::Sender<Result<(), NetError>>>,
@@ -222,6 +226,7 @@ pub async fn start_node(
         .map(|p| (p, ProtocolSupport::Full))
         .collect();
     let relay_server = config.relay_server;
+    let dht_server = config.dht_server;
     let max_connections = config.max_connections;
     let mut swarm = libp2p::SwarmBuilder::with_existing_identity(config.keypair.clone())
         .with_tokio()
@@ -240,7 +245,13 @@ pub async fn start_node(
         .with_relay_client(noise::Config::new, yamux::Config::default)
         .map_err(|_| NetError::Transport)?
         .with_behaviour(|key, relay_client| {
-            create_behaviour(key, relay_client, protocols, relay_server, max_connections)
+            create_behaviour(
+                key,
+                relay_client,
+                protocols,
+                (relay_server, dht_server),
+                max_connections,
+            )
         })
         .map_err(|_| NetError::Transport)?
         .with_swarm_config(|c| c.with_idle_connection_timeout(Duration::from_secs(120)))
@@ -264,6 +275,7 @@ pub async fn start_node(
         handshaking: HashMap::new(),
         outbound: HashMap::new(),
         known_addrs: HashMap::new(),
+        dht_servers: HashSet::new(),
         ip_limiter: IpRangeLimiter::new(config.max_peers_per_ip_range),
         rate: PeerRateLimiter::new(config.rate_burst, config.rate_per_sec, 4096),
         dials: HashMap::new(),
@@ -285,11 +297,11 @@ fn create_behaviour(
     key: &libp2p::identity::Keypair,
     relay_client: relay::client::Behaviour,
     protocols: Vec<(StreamProtocol, ProtocolSupport)>,
-    relay_server: bool,
+    (relay_server, dht_server): (bool, bool),
     max_connections: u32,
 ) -> FlinkBehaviour {
     let local = key.public().to_peer_id();
-    let mut kad_cfg = kad::Config::new(StreamProtocol::new("/flink/kad/1"));
+    let mut kad_cfg = kad::Config::new(StreamProtocol::new(KAD_PROTOCOL));
     // Peers enter the routing table only after the Flink handshake (node-id PoW,
     // version) and the IP range check.
     kad_cfg.set_kbucket_inserts(kad::BucketInserts::Manual);
@@ -297,7 +309,11 @@ fn create_behaviour(
     kad_cfg.set_max_packet_size(80 * 1024);
     let mut kademlia =
         kad::Behaviour::with_config(local, kad::store::MemoryStore::new(local), kad_cfg);
-    kademlia.set_mode(Some(kad::Mode::Server));
+    kademlia.set_mode(Some(if dht_server {
+        kad::Mode::Server
+    } else {
+        kad::Mode::Client
+    }));
     let limits = libp2p_connection_limits::ConnectionLimits::default()
         .with_max_established(Some(max_connections))
         .with_max_established_per_peer(Some(4))
@@ -471,7 +487,15 @@ impl NodeLoop {
     fn on_session_established(&mut self, peer: PeerId, version: u16) {
         self.sessions.insert(peer, version);
         tracing::debug!(event = "net.session", version);
-        // Only now may the peer enter the DHT routing table.
+        self.try_add_routing(peer);
+    }
+
+    /// A peer enters the DHT routing table only after the handshake, only if it serves the DHT,
+    /// and only within the IP range limit.
+    fn try_add_routing(&mut self, peer: PeerId) {
+        if !self.sessions.contains_key(&peer) || !self.dht_servers.contains(&peer) {
+            return;
+        }
         let addrs: Vec<Multiaddr> = self
             .known_addrs
             .get(&peer)
@@ -528,6 +552,7 @@ impl NodeLoop {
                 ..
             } => {
                 self.sessions.remove(&peer_id);
+                self.dht_servers.remove(&peer_id);
                 self.ip_limiter.remove(&peer_id);
             }
             SwarmEvent::Behaviour(FlinkBehaviourEvent::Identify(identify::Event::Received {
@@ -538,6 +563,10 @@ impl NodeLoop {
                 let set = self.known_addrs.entry(peer_id).or_default();
                 for a in info.listen_addrs.into_iter().take(16) {
                     set.insert(a);
+                }
+                if info.protocols.iter().any(|p| p.as_ref() == KAD_PROTOCOL) {
+                    self.dht_servers.insert(peer_id);
+                    self.try_add_routing(peer_id);
                 }
             }
             SwarmEvent::Behaviour(FlinkBehaviourEvent::Rpc(e)) => self.on_rpc(e),

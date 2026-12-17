@@ -63,7 +63,7 @@ fn apply_key(conn: &Connection, key: &SecretBytes<32>) -> Result<(), StoreError>
     reason = "the trait is async for the IndexedDB store; SQLite calls are synchronous"
 )]
 impl Store for SqlStore {
-    async fn put(&mut self, table: Table, key: &[u8], value: &[u8]) -> Result<(), StoreError> {
+    async fn put(&self, table: Table, key: &[u8], value: &[u8]) -> Result<(), StoreError> {
         self.conn
             .execute("INSERT INTO kv (tbl, k, v) VALUES (?1, ?2, ?3) ON CONFLICT(tbl, k) DO UPDATE SET v = excluded.v", params![table.id(), key, value])
             .map_err(|_| StoreError::Database("put"))?;
@@ -86,7 +86,7 @@ impl Store for SqlStore {
             .map_err(|_| StoreError::Database("get"))
     }
 
-    async fn delete(&mut self, table: Table, key: &[u8]) -> Result<bool, StoreError> {
+    async fn delete(&self, table: Table, key: &[u8]) -> Result<bool, StoreError> {
         let n = self
             .conn
             .execute(

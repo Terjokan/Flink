@@ -25,7 +25,7 @@ fn encrypted_at_rest() {
     let path = dir.join("db.sqlite");
     let key = SecretBytes::new([7u8; 32]);
     {
-        let mut s = SqlStore::open(&path, &key).unwrap();
+        let s = SqlStore::open(&path, &key).unwrap();
         block_on(s.put(Table::Messages, b"msg-1", MARKER)).unwrap();
         block_on(s.put(Table::Contacts, MARKER, b"value")).unwrap();
     }
@@ -61,7 +61,7 @@ fn wrong_key_refused() {
     let dir = temp_dir("wrongkey");
     let path = dir.join("db.sqlite");
     {
-        let mut s = SqlStore::open(&path, &SecretBytes::new([1u8; 32])).unwrap();
+        let s = SqlStore::open(&path, &SecretBytes::new([1u8; 32])).unwrap();
         block_on(s.put(Table::Settings, b"k", b"v")).unwrap();
     }
     assert_eq!(
@@ -84,7 +84,7 @@ fn migration_from_v1_keeps_data() {
     let path = dir.join("db.sqlite");
     let key = SecretBytes::new([3u8; 32]);
     {
-        let mut s = SqlStore::open_at_version(&path, &key, 1).unwrap();
+        let s = SqlStore::open_at_version(&path, &key, 1).unwrap();
         assert_eq!(s.schema_version().unwrap(), 1);
         block_on(s.put(Table::Identity, b"device", b"keep me")).unwrap();
     }
@@ -111,7 +111,7 @@ fn migration_from_v1_keeps_data() {
 #[test]
 fn kv_operations() {
     let dir = temp_dir("kv");
-    let mut s = SqlStore::open(&dir.join("db"), &SecretBytes::new([4u8; 32])).unwrap();
+    let s = SqlStore::open(&dir.join("db"), &SecretBytes::new([4u8; 32])).unwrap();
     for i in 0..5u8 {
         block_on(s.put(Table::Messages, &[b'a', i], &[i])).unwrap();
     }

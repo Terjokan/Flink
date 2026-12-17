@@ -1,0 +1,257 @@
+// M6 gate: end-to-end over real libp2p nodes on localhost. Two accounts become contacts through
+// an invite link and the DHT, exchange messages directly while both are online, and through
+// mailbox holders while the recipient is offline; envelopes are deleted after delivery.
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::expect_used,
+    clippy::panic
+)]
+
+use std::time::Duration;
+
+use flink_chat::{ChatEvent, Messenger, encode_invite_link};
+use flink_core::{FlinkClient, now_unix};
+use flink_crypto::SecretBytes;
+use flink_net::{InboundRequest, Multiaddr, NetConfig, NodeHandle, PeerId, identity};
+use flink_node::{FullNode, start_full_node};
+use flink_store::SqlStore;
+use tokio::sync::mpsc;
+use tokio::time::{sleep, timeout};
+
+const NET_POW: u32 = 6;
+const MAILBOX_POW: u32 = 4;
+const CONTACT_POW: u32 = 8;
+const HOLDERS: usize = 6;
+
+fn client_config(keypair: identity::Keypair) -> NetConfig {
+    let mut cfg = config(keypair);
+    cfg.dht_server = false;
+    cfg
+}
+
+fn config(keypair: identity::Keypair) -> NetConfig {
+    let mut cfg = NetConfig::new(keypair, vec!["/ip4/127.0.0.1/tcp/0".parse().unwrap()]);
+    cfg.pow_bits = NET_POW;
+    cfg.max_peers_per_ip_range = 1000; // every test node is on 127.0.0.1
+    cfg
+}
+
+async fn first_addr(h: &NodeHandle) -> Multiaddr {
+    loop {
+        if let Some(a) = h.listen_addrs().await.unwrap().into_iter().next() {
+            return a;
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn join(h: &NodeHandle, boot: PeerId, boot_addr: &Multiaddr) {
+    h.add_peer(boot, boot_addr.clone()).await.unwrap();
+    h.dial(boot_addr.clone()).await.unwrap();
+    h.handshake(boot).await.unwrap();
+    let _ = timeout(Duration::from_secs(20), h.bootstrap()).await;
+}
+
+async fn holders() -> (Vec<FullNode>, PeerId, Multiaddr) {
+    let mut nodes = Vec::new();
+    for _ in 0..HOLDERS {
+        let node = start_full_node(
+            config(identity::Keypair::generate_ed25519()),
+            1 << 30,
+            |c| {
+                c.mailbox_pow_bits = MAILBOX_POW;
+                c.contact_pow_bits = CONTACT_POW;
+            },
+        )
+        .await
+        .unwrap();
+        nodes.push(node);
+    }
+    let boot = nodes[0].handle.peer_id();
+    let boot_addr = first_addr(&nodes[0].handle).await;
+    for n in &nodes[1..] {
+        join(&n.handle, boot, &boot_addr).await;
+    }
+    // A second round so every holder knows the others.
+    for n in &nodes {
+        let _ = timeout(Duration::from_secs(20), n.handle.bootstrap()).await;
+    }
+    (nodes, boot, boot_addr)
+}
+
+fn store(name: &str) -> SqlStore {
+    let dir = std::env::temp_dir().join(format!(
+        "flink-e2e-{name}-{}-{}",
+        std::process::id(),
+        now_unix()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    SqlStore::open(&dir.join("db"), &SecretBytes::new([7; 32])).unwrap()
+}
+
+async fn online(
+    messenger: Messenger<SqlStore>,
+    keypair: identity::Keypair,
+    boot: PeerId,
+    boot_addr: &Multiaddr,
+) -> FlinkClient<SqlStore> {
+    let (h, rx): (NodeHandle, mpsc::Receiver<InboundRequest>) =
+        flink_net::start_node(client_config(keypair)).await.unwrap();
+    join(&h, boot, boot_addr).await;
+    let mut c = FlinkClient::new(messenger, h, rx).unwrap();
+    c.set_mailbox_pow_bits(MAILBOX_POW);
+    c.announce(now_unix()).await.unwrap();
+    c
+}
+
+async fn account(
+    name: &str,
+    boot: PeerId,
+    boot_addr: &Multiaddr,
+) -> (FlinkClient<SqlStore>, identity::Keypair) {
+    let keypair = identity::Keypair::generate_ed25519();
+    let peer = keypair.public().to_peer_id().to_string();
+    let mut m = Box::pin(Messenger::create(store(name), name, &peer, now_unix()))
+        .await
+        .unwrap();
+    m.set_contact_pow_bits(CONTACT_POW);
+    let c = Box::pin(online(m, keypair.clone(), boot, boot_addr)).await;
+    let (a, b) = c.register_mailboxes(now_unix()).await.unwrap();
+    assert!(a >= 3 && b >= 3, "mailboxes at {a}/{b} holders");
+    (c, keypair)
+}
+
+fn stored(nodes: &[FullNode]) -> usize {
+    nodes
+        .iter()
+        .map(|n| n.holder.lock().unwrap().envelope_count())
+        .sum()
+}
+
+/// Receives until `pred` holds for the collected events (direct deliveries arrive async).
+async fn receive_until(
+    c: &mut FlinkClient<SqlStore>,
+    pred: impl Fn(&[ChatEvent]) -> bool,
+) -> Vec<ChatEvent> {
+    let mut all = Vec::new();
+    for _ in 0..50 {
+        all.extend(c.receive(now_unix()).await.unwrap());
+        if pred(&all) {
+            return all;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    panic!("condition not reached: {all:?}");
+}
+
+fn texts(events: &[ChatEvent]) -> Vec<String> {
+    let mut t: Vec<String> = events
+        .iter()
+        .filter_map(|e| {
+            if let ChatEvent::Message { text, .. } = e {
+                Some(text.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+    t.sort();
+    t
+}
+
+/// Hybrid keys and libsignal futures are large in debug builds: the app runtime uses 8 MiB
+/// thread stacks (flink_core::STACK_SIZE), and so does this test.
+#[test]
+fn contact_direct_offline_and_delete_after_delivery() {
+    let t = std::thread::Builder::new()
+        .stack_size(flink_core::STACK_SIZE)
+        .spawn(|| flink_core::create_runtime().unwrap().block_on(scenario()))
+        .unwrap();
+    t.join().unwrap();
+}
+
+async fn scenario() {
+    let (nodes, boot, boot_addr) = holders().await;
+    let (mut alice, alice_key) = Box::pin(account("Alice", boot, &boot_addr)).await;
+    let (mut bob, _bob_key) = Box::pin(account("Bob", boot, &boot_addr)).await;
+    let alice_id = alice.messenger().account_id();
+    let bob_id = bob.messenger().account_id();
+
+    // Alice shows an invite link; Bob opens it, finds her prekeys in the DHT, sends a request.
+    let link = encode_invite_link(&alice.messenger_mut().create_invite().await.unwrap());
+    assert_eq!(
+        bob.add_contact_from_link(&link, now_unix()).await.unwrap(),
+        alice_id
+    );
+    let events = receive_until(&mut alice, |e| {
+        e.iter()
+            .any(|x| matches!(x, ChatEvent::ContactRequest { .. }))
+    })
+    .await;
+    let Some(ChatEvent::ContactRequest {
+        account_id,
+        safety_code,
+        from_invite,
+        ..
+    }) = events.first()
+    else {
+        panic!("{events:?}")
+    };
+    assert_eq!(*account_id, bob_id);
+    assert!(from_invite);
+    assert_eq!(
+        *safety_code,
+        bob.messenger().safety_code(&alice_id).await.unwrap()
+    );
+    alice.accept_contact(&bob_id, now_unix()).await.unwrap();
+    receive_until(&mut bob, |e| {
+        e.contains(&ChatEvent::ContactReady {
+            account_id: alice_id,
+        })
+    })
+    .await;
+    // Every envelope so far was deleted at the holders after it was processed.
+    assert_eq!(stored(&nodes), 0);
+
+    // Both online: delivered directly, holders store nothing.
+    bob.send_text(&alice_id, "direct hello", now_unix())
+        .await
+        .unwrap();
+    assert_eq!(stored(&nodes), 0);
+    let ev = receive_until(&mut alice, |e| !texts(e).is_empty()).await;
+    assert_eq!(texts(&ev), vec!["direct hello".to_string()]);
+
+    // Alice goes offline.
+    alice.net().shutdown().await;
+    let alice_messenger = alice.into_messenger();
+    sleep(Duration::from_millis(300)).await;
+    for t in ["offline 1", "offline 2", "<b>offline 3</b>"] {
+        bob.send_text(&alice_id, t, now_unix()).await.unwrap();
+    }
+    let held = stored(&nodes);
+    assert!(held >= 3 * 3, "only {held} copies stored for 3 messages");
+
+    // Alice comes back with the same node key and fetches her mailbox.
+    let mut alice = Box::pin(online(alice_messenger, alice_key, boot, &boot_addr)).await;
+    let ev = receive_until(&mut alice, |e| texts(e).len() == 3).await;
+    assert_eq!(
+        texts(&ev),
+        vec![
+            "<b>offline 3</b>".to_string(),
+            "offline 1".into(),
+            "offline 2".into()
+        ]
+    );
+    // Deleted at every holder after delivery.
+    assert_eq!(stored(&nodes), 0);
+
+    // And she can answer.
+    alice
+        .send_text(&bob_id, "back online", now_unix())
+        .await
+        .unwrap();
+    let ev = receive_until(&mut bob, |e| !texts(e).is_empty()).await;
+    assert_eq!(texts(&ev), vec!["back online".to_string()]);
+}

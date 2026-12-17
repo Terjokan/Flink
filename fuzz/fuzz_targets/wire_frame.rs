@@ -12,6 +12,7 @@ fuzz_target!(|data: &[u8]| {
     let _ = decode_limited::<pb::HandshakeReply>(data);
     let _ = decode_canonical::<pb::HandshakeTranscript>(data);
     let _ = decode_limited::<pb::DirectDelivery>(data);
+    let _ = decode_limited::<pb::PresenceRecord>(data);
     if let Ok(s) = std::str::from_utf8(data) {
         let _ = try_parse_protocol_id(s);
     }

@@ -62,6 +62,7 @@ flink-registry = { path = "crates/flink-registry" }
 flink-chat = { path = "crates/flink-chat" }
 flink-update = { path = "crates/flink-update" }
 flink-core = { path = "crates/flink-core" }
+flink-node = { path = "crates/flink-node" }
 flink-mailbox = { path = "crates/flink-mailbox" }
 
 # Cryptography (spec section 3). libsignal is taken from Signal's repository at a pinned tag
@@ -82,12 +83,14 @@ getrandom = "=0.3.4"
 rand_core = { version = "=0.9.5", features = ["os_rng"] }
 rand = { version = "=0.9.5", default-features = false, features = ["std", "os_rng"] }
 data-encoding = "=2.11.1"
+# Only the type libsignal uses for sender-key distribution ids.
+uuid = { version = "=1.29.3", default-features = false }
 futures-executor = "=0.3.34"
 
 # Networking
 libp2p = { version = "=0.57.1", default-features = false, features = ["autonat", "dcutr", "dns", "ed25519", "identify", "kad", "macros", "noise", "ping", "quic", "relay", "request-response", "tcp", "tokio", "websocket", "yamux"] }
 libp2p-connection-limits = "=0.7.0"
-tokio = { version = "=1.54.2", features = ["rt", "rt-multi-thread", "macros", "sync", "time"] }
+tokio = { version = "=1.54.2", features = ["rt", "rt-multi-thread", "macros", "sync", "time", "signal"] }
 futures = "=0.3.34"
 async-trait = "=0.1.92"
 

@@ -34,7 +34,7 @@ fn now() -> u64 {
 fn peer(name: &str) -> Peer {
     let account = AccountSeed::create().unwrap().account_key().unwrap();
     let device = DeviceIdentity::create().unwrap();
-    let cert = device.create_certificate(&account, now()).unwrap();
+    let cert = device.create_certificate(&account, "", now()).unwrap();
     let store =
         InMemSignalProtocolStore::new(*device.signal_identity(), device.registration_id()).unwrap();
     let address = ProtocolAddress::new(name.to_owned(), device.signal_device_id());
@@ -69,6 +69,7 @@ fn seal(from: &Peer, to: &ProtocolAddress, msg: &CiphertextMessage) -> Vec<u8> {
         device: &from.device,
         account: from.account.verifying_key().to_proto(),
         certificate: &from.cert,
+        full_certificate: true,
     };
     block_on(seal_message(
         &ctx,
@@ -90,8 +91,11 @@ fn receive(to: &mut Peer, sealed: &[u8], expected: &Peer) -> Result<Vec<u8>, ()>
         now(),
     ))
     .map_err(|_| ())?;
+    let flink_crypto::UnsealedSender::Certified { account, .. } = &unsealed.sender else {
+        return Err(());
+    };
     assert_eq!(
-        unsealed.sender_account.to_proto(),
+        account.to_proto(),
         expected.account.verifying_key().to_proto()
     );
     let msg = match CiphertextMessageType::try_from(u8::try_from(unsealed.message_type).unwrap())
@@ -225,12 +229,13 @@ fn certificate_for_another_account_rejected() {
     // account, so Alice would see Mallory, not Bob. Here we check the forged combination where
     // Bob's message carries Mallory's certificate but claims Bob's account.
     let mallory = AccountSeed::create().unwrap().account_key().unwrap();
-    let forged_cert = bob.device.create_certificate(&mallory, now()).unwrap();
+    let forged_cert = bob.device.create_certificate(&mallory, "", now()).unwrap();
     let m = encrypt(&mut bob, &alice.address, b"forged");
     let ctx = SenderContext {
         device: &bob.device,
         account: bob.account.verifying_key().to_proto(),
         certificate: &forged_cert,
+        full_certificate: true,
     };
     let sealed = block_on(seal_message(
         &ctx,

@@ -81,6 +81,9 @@ message Receipt {
   repeated bytes message_ids = 1;
 }
 
+// A contact request (or answer): who we are, and how to reach our mailbox. One envelope, so
+// holders may return envelopes in any order.
 message ContactAccept {
   Invite invite = 1;
+  MailboxUpdate mailbox = 2;
 }

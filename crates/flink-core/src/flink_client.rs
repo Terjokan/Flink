@@ -1,0 +1,436 @@
+use std::collections::BTreeMap;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use flink_chat::{ChatEvent, Messenger, OutgoingEnvelope, decode_invite_link};
+use flink_mailbox::{DEFAULT_COPIES, MAILBOX_POW_BITS, MailboxOwner, envelope_id};
+use flink_net::{InboundRequest, Multiaddr, NodeHandle, PeerId, RpcKind};
+use flink_store::Store;
+use flink_types::{decode_limited, encode_canonical, pb};
+use tokio::sync::mpsc;
+
+use crate::CoreError;
+
+/// A presence record is trusted for this long after it was published.
+const PRESENCE_TTL_SECS: u64 = 3600;
+
+/// DHT key of a device's presence record.
+pub fn presence_key(peer: &PeerId) -> Vec<u8> {
+    [b"flink/v1/presence/".as_slice(), &peer.to_bytes()].concat()
+}
+
+/// Envelopes asked for per fetch request.
+const FETCH_BATCH: u32 = 64;
+/// Status of a successful mailbox or direct request.
+const STATUS_OK: u32 = 0;
+/// Direct deliveries we answer with this when the frame could not be processed.
+const STATUS_REFUSED: u32 = 1;
+
+pub fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// One account on one device, online through a libp2p node.
+pub struct FlinkClient<S: Store> {
+    messenger: Messenger<S>,
+    net: NodeHandle,
+    direct: mpsc::Receiver<Vec<u8>>,
+    mailbox_pow_bits: u32,
+}
+
+/// Direct deliveries waiting to be processed. When full, senders are refused and use the
+/// mailbox instead.
+const DIRECT_QUEUE: usize = 256;
+
+/// Accepts direct deliveries while the app is busy: a frame is acknowledged once it is queued
+/// for processing (D-034). Other request kinds are not served by clients.
+async fn accept_direct(mut inbound: mpsc::Receiver<InboundRequest>, queue: mpsc::Sender<Vec<u8>>) {
+    while let Some(req) = inbound.recv().await {
+        if req.kind != RpcKind::Direct {
+            continue;
+        }
+        let queued = decode_limited::<pb::DirectDelivery>(&req.payload)
+            .is_ok_and(|d| queue.try_send(d.frame).is_ok());
+        let status = if queued { STATUS_OK } else { STATUS_REFUSED };
+        req.respond(encode_canonical(&pb::DirectAck { status }))
+            .await;
+    }
+}
+
+impl<S: Store> FlinkClient<S> {
+    /// Must be called inside the tokio runtime that drives the node.
+    pub fn new(
+        messenger: Messenger<S>,
+        net: NodeHandle,
+        inbound: mpsc::Receiver<InboundRequest>,
+    ) -> Result<Self, CoreError> {
+        let runtime = tokio::runtime::Handle::try_current()
+            .map_err(|_| CoreError::Net("no runtime".into()))?;
+        let (tx, direct) = mpsc::channel(DIRECT_QUEUE);
+        runtime.spawn(accept_direct(inbound, tx));
+        Ok(Self {
+            messenger,
+            net,
+            direct,
+            mailbox_pow_bits: MAILBOX_POW_BITS,
+        })
+    }
+
+    /// Lower proof of work for local tests (holders must be configured to match).
+    pub fn set_mailbox_pow_bits(&mut self, bits: u32) {
+        self.mailbox_pow_bits = bits;
+    }
+
+    /// Stops using the network node (going offline) and gives back the account.
+    pub fn into_messenger(self) -> Messenger<S> {
+        self.messenger
+    }
+
+    pub fn messenger(&self) -> &Messenger<S> {
+        &self.messenger
+    }
+
+    pub fn messenger_mut(&mut self) -> &mut Messenger<S> {
+        &mut self.messenger
+    }
+
+    pub fn net(&self) -> &NodeHandle {
+        &self.net
+    }
+
+    /// The holders of a mailbox: the nodes closest to its id in the DHT.
+    //TODO: weight by published availability level (holder_selection) once levels are in the DHT.
+    pub async fn holders_for(&self, mailbox_id: &[u8; 32]) -> Result<Vec<PeerId>, CoreError> {
+        let own = self.net.peer_id();
+        let peers = self.net.closest_peers(mailbox_id.to_vec()).await?;
+        Ok(peers
+            .into_iter()
+            .filter(|p| *p != own)
+            .take(DEFAULT_COPIES)
+            .collect())
+    }
+
+    async fn mailbox_call(
+        &self,
+        peer: PeerId,
+        request: pb::mailbox_request::Request,
+    ) -> Result<pb::MailboxResponse, CoreError> {
+        let bytes = encode_canonical(&pb::MailboxRequest {
+            request: Some(request),
+        });
+        let reply = self.net.request(peer, RpcKind::Mailbox, bytes).await?;
+        decode_limited::<pb::MailboxResponse>(&reply)
+            .map_err(|_| CoreError::Net("malformed holder reply".into()))
+    }
+
+    /// Creates our mailbox and contact-request mailbox at their holders and uploads token hashes.
+    /// Returns how many holders accepted each.
+    pub async fn register_mailboxes(&self, now: u64) -> Result<(usize, usize), CoreError> {
+        let mut counts = [0usize; 2];
+        for (slot, (owner, contact)) in [
+            (self.messenger.mailbox(), false),
+            (self.messenger.contact_mailbox(), true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let create = owner.create_request(0, self.mailbox_pow_bits, contact);
+            for peer in self.holders_for(&owner.id()).await? {
+                let ok = match self
+                    .mailbox_call(peer, pb::mailbox_request::Request::Create(create.clone()))
+                    .await
+                {
+                    // Exists (3) is fine: we created it earlier.
+                    Ok(r) => r.status == STATUS_OK || r.status == 3,
+                    Err(e) => {
+                        tracing::debug!(event = "client.create_failed", error = %e);
+                        false
+                    }
+                };
+                if ok && let Some(c) = counts.get_mut(slot) {
+                    *c = c.saturating_add(1);
+                }
+            }
+        }
+        self.sync_tokens(now).await?;
+        let [a, b] = counts;
+        Ok((a, b))
+    }
+
+    /// Uploads the hashes of all send tokens we issued to the holders of our mailbox.
+    pub async fn sync_tokens(&self, now: u64) -> Result<(), CoreError> {
+        let add: Vec<Vec<u8>> = self
+            .messenger
+            .mailbox_token_hashes()
+            .await?
+            .iter()
+            .map(|h| h.to_vec())
+            .collect();
+        let owner = self.messenger.mailbox();
+        for peer in self.holders_for(&owner.id()).await? {
+            let action = pb::mailbox_auth::Action::Tokens(pb::MailboxTokens {
+                add: add.clone(),
+                remove: Vec::new(),
+            });
+            let req = owner
+                .auth_request(&peer.to_bytes(), action, now)
+                .map_err(flink_chat::ChatError::from)?;
+            if let Err(e) = self
+                .mailbox_call(peer, pb::mailbox_request::Request::Auth(req))
+                .await
+            {
+                tracing::debug!(event = "client.tokens_failed", error = %e);
+            }
+        }
+        Ok(())
+    }
+
+    /// Publishes our signed prekeys in the DHT under our account id.
+    pub async fn publish_prekeys(&self) -> Result<(), CoreError> {
+        let value = encode_canonical(self.messenger.published_prekeys());
+        self.net
+            .put_record(self.messenger.prekey_record_key().to_vec(), value)
+            .await?;
+        Ok(())
+    }
+
+    /// Publishes where this device can be reached, so contacts can deliver directly.
+    //TODO: publish external and relay circuit addresses once AutoNAT/relay are wired in (M10).
+    pub async fn publish_presence(&self, now: u64) -> Result<(), CoreError> {
+        let addrs = self
+            .net
+            .listen_addrs()
+            .await?
+            .iter()
+            .take(8)
+            .map(flink_net::Multiaddr::to_vec)
+            .collect();
+        let record = pb::PresenceRecord {
+            addrs,
+            expires: now.saturating_add(PRESENCE_TTL_SECS),
+        };
+        self.net
+            .put_record(presence_key(&self.net.peer_id()), encode_canonical(&record))
+            .await?;
+        Ok(())
+    }
+
+    /// Prekeys and presence: what a device publishes each time it comes online.
+    pub async fn announce(&self, now: u64) -> Result<(), CoreError> {
+        self.publish_prekeys().await?;
+        self.publish_presence(now).await
+    }
+
+    /// Scanned QR code or opened invite link: fetch the prekeys, send the contact request.
+    pub async fn add_contact_from_link(
+        &mut self,
+        link: &str,
+        now: u64,
+    ) -> Result<[u8; 32], CoreError> {
+        let invite = decode_invite_link(link)?;
+        let record = self
+            .net
+            .get_record(invite.prekey_bundle_ref.clone())
+            .await
+            .map_err(|_| CoreError::PrekeysNotFound)?;
+        // Signatures are checked by start_contact before anything inside is used.
+        let published: pb::PublishedPrekeys =
+            decode_limited(&record).map_err(|_| CoreError::PrekeysNotFound)?;
+        let (id, out) = self
+            .messenger
+            .start_contact(&invite, &published, now)
+            .await?;
+        self.sync_tokens(now).await?;
+        self.deliver_all(out).await?;
+        Ok(id)
+    }
+
+    pub async fn accept_contact(
+        &mut self,
+        contact_id: &[u8; 32],
+        now: u64,
+    ) -> Result<Vec<ChatEvent>, CoreError> {
+        let (events, out) = self.messenger.accept_contact(contact_id, now).await?;
+        self.sync_tokens(now).await?;
+        self.deliver_all(out).await?;
+        Ok(events)
+    }
+
+    pub async fn send_text(
+        &mut self,
+        contact_id: &[u8; 32],
+        text: &str,
+        now: u64,
+    ) -> Result<[u8; 16], CoreError> {
+        let (id, out) = self.messenger.send_text(contact_id, text, now).await?;
+        self.deliver_all(out).await?;
+        Ok(id)
+    }
+
+    async fn deliver_all(&self, out: Vec<OutgoingEnvelope>) -> Result<(), CoreError> {
+        for e in out {
+            self.deliver(&e).await?;
+        }
+        Ok(())
+    }
+
+    /// Direct to the device if it is online, otherwise to the mailbox holders.
+    /// Returns true when delivered directly.
+    pub async fn deliver(&self, e: &OutgoingEnvelope) -> Result<bool, CoreError> {
+        if !e.contact_request
+            && let Some(peer) = e.peer_id.as_deref().and_then(|p| p.parse::<PeerId>().ok())
+            && self.try_direct(peer, &e.frame).await
+        {
+            return Ok(true);
+        }
+        let mut stored = 0usize;
+        for peer in self.holders_for(&e.mailbox_id).await? {
+            match self
+                .mailbox_call(peer, pb::mailbox_request::Request::Put(e.frame.clone()))
+                .await
+            {
+                Ok(r) if r.status == STATUS_OK => stored = stored.saturating_add(1),
+                Ok(r) => tracing::debug!(event = "client.put_refused", status = r.status),
+                Err(err) => tracing::debug!(event = "client.put_failed", error = %err),
+            }
+        }
+        //TODO: outbox with retries and post-put storage challenges as in the simulator (M5).
+        if stored == 0 {
+            return Err(CoreError::NotDelivered);
+        }
+        Ok(false)
+    }
+
+    async fn try_direct(&self, peer: PeerId, frame: &[u8]) -> bool {
+        if !self.try_connect(peer).await {
+            return false;
+        }
+        let body = encode_canonical(&pb::DirectDelivery {
+            frame: frame.to_vec(),
+        });
+        match self.net.request(peer, RpcKind::Direct, body).await {
+            Ok(reply) => {
+                decode_limited::<pb::DirectAck>(&reply).is_ok_and(|a| a.status == STATUS_OK)
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Connects to a device through its presence record (or an existing connection).
+    async fn try_connect(&self, peer: PeerId) -> bool {
+        if self.net.handshake(peer).await.is_ok() {
+            return true;
+        }
+        let Ok(bytes) = self.net.get_record(presence_key(&peer)).await else {
+            return false;
+        };
+        let Ok(record) = decode_limited::<pb::PresenceRecord>(&bytes) else {
+            return false;
+        };
+        if record.expires < now_unix() {
+            return false;
+        }
+        for raw in record.addrs {
+            let Ok(addr) = Multiaddr::try_from(raw) else {
+                continue;
+            };
+            let addr = addr.with_p2p(peer).unwrap_or_else(|a| a);
+            if self.net.dial(addr).await.is_ok() && self.net.handshake(peer).await.is_ok() {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Everything that arrived: direct deliveries, then both mailboxes at all their holders.
+    /// Fetched envelopes are deleted at every holder once processed.
+    pub async fn receive(&mut self, now: u64) -> Result<Vec<ChatEvent>, CoreError> {
+        let mut events = self.receive_direct(now).await;
+        for contact in [false, true] {
+            events.extend(self.receive_mailbox(contact, now).await?);
+        }
+        Ok(events)
+    }
+
+    /// Processes queued direct deliveries.
+    pub async fn receive_direct(&mut self, now: u64) -> Vec<ChatEvent> {
+        let mut events = Vec::new();
+        while let Ok(frame) = self.direct.try_recv() {
+            match self.messenger.process_frame(&frame, now).await {
+                Ok(ev) => events.extend(ev),
+                Err(e) => tracing::debug!(event = "client.direct_refused", error = %e),
+            }
+        }
+        events
+    }
+
+    fn owner(&self, contact: bool) -> &MailboxOwner {
+        if contact {
+            self.messenger.contact_mailbox()
+        } else {
+            self.messenger.mailbox()
+        }
+    }
+
+    async fn receive_mailbox(
+        &mut self,
+        contact: bool,
+        now: u64,
+    ) -> Result<Vec<ChatEvent>, CoreError> {
+        let id = self.owner(contact).id();
+        let holders = self.holders_for(&id).await?;
+        // The same envelope comes from up to 5 holders; process each once.
+        let mut frames: BTreeMap<[u8; 32], Vec<u8>> = BTreeMap::new();
+        for peer in &holders {
+            let action = pb::mailbox_auth::Action::Fetch(pb::MailboxFetch {
+                max_envelopes: FETCH_BATCH,
+            });
+            let req = self
+                .owner(contact)
+                .auth_request(&peer.to_bytes(), action, now)
+                .map_err(flink_chat::ChatError::from)?;
+            match self
+                .mailbox_call(*peer, pb::mailbox_request::Request::Auth(req))
+                .await
+            {
+                Ok(r) if r.status == STATUS_OK => {
+                    for f in r.envelopes {
+                        frames.entry(envelope_id(&f)).or_insert(f);
+                    }
+                }
+                Ok(r) => tracing::debug!(event = "client.fetch_refused", status = r.status),
+                Err(e) => tracing::debug!(event = "client.fetch_failed", error = %e),
+            }
+        }
+        let mut events = Vec::new();
+        for frame in frames.values() {
+            // Frames that fail (replays, tampering, strangers) are deleted too: they can never
+            // become valid, and keeping them would block the quota.
+            match self.messenger.process_frame(frame, now).await {
+                Ok(ev) => events.extend(ev),
+                Err(e) => tracing::debug!(event = "client.frame_refused", error = %e),
+            }
+        }
+        if frames.is_empty() {
+            return Ok(events);
+        }
+        let ids: Vec<Vec<u8>> = frames.keys().map(|k| k.to_vec()).collect();
+        for peer in &holders {
+            let action = pb::mailbox_auth::Action::Delete(pb::MailboxDelete {
+                envelope_ids: ids.clone(),
+            });
+            let req = self
+                .owner(contact)
+                .auth_request(&peer.to_bytes(), action, now)
+                .map_err(flink_chat::ChatError::from)?;
+            if let Err(e) = self
+                .mailbox_call(*peer, pb::mailbox_request::Request::Auth(req))
+                .await
+            {
+                tracing::debug!(event = "client.delete_failed", error = %e);
+            }
+        }
+        Ok(events)
+    }
+}

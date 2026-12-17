@@ -61,10 +61,12 @@ impl DeviceIdentity {
         self.signal_device_id
     }
 
-    /// Device certificate signed by the account key.
+    /// Device certificate signed by the account key. `peer_id`: libp2p peer id of this
+    /// device's node (empty if it has none yet).
     pub fn create_certificate(
         &self,
         account: &HybridSigningKey,
+        peer_id: &str,
         now_unix: u64,
     ) -> Result<pb::SignedObject, CryptoError> {
         let cert = pb::DeviceCertificate {
@@ -74,6 +76,8 @@ impl DeviceIdentity {
             registration_id: self.registration_id,
             issued_at: now_unix,
             device_key: Some(self.signing.verifying_key().to_proto().clone()),
+            peer_id: peer_id.to_owned(),
+            signal_device_id: u32::from(self.signal_device_id),
         };
         sign_object(
             account,

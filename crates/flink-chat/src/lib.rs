@@ -1,1 +1,21 @@
+//! Contacts, 1:1 and group messaging, devices, files and call signalling. No I/O: the caller
+//! moves envelopes (see flink-core for the network glue).
 #![forbid(unsafe_code)]
+
+mod chat_error;
+mod chat_event;
+mod display_text;
+mod invite_link;
+mod messenger;
+mod messenger_contacts;
+mod messenger_receive;
+mod outgoing_envelope;
+mod signal_store;
+
+pub use chat_error::ChatError;
+pub use chat_event::ChatEvent;
+pub use display_text::{sanitize_display_name, strip_unsafe_chars};
+pub use invite_link::{decode_invite_link, encode_invite_link};
+pub use messenger::Messenger;
+pub use outgoing_envelope::OutgoingEnvelope;
+pub use signal_store::SignalStore;

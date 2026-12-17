@@ -1171,10 +1171,39 @@ version = "0.1.0"
 [[package]]
 name = "flink-chat"
 version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "blake3",
+ "chacha20poly1305",
+ "data-encoding",
+ "flink-crypto",
+ "flink-mailbox",
+ "flink-store",
+ "flink-types",
+ "futures-executor",
+ "prost",
+ "thiserror 2.0.21",
+ "tracing",
+ "uuid",
+ "zeroize",
+]
 
 [[package]]
 name = "flink-core"
 version = "0.1.0"
+dependencies = [
+ "data-encoding",
+ "flink-chat",
+ "flink-crypto",
+ "flink-mailbox",
+ "flink-net",
+ "flink-node",
+ "flink-store",
+ "flink-types",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
 
 [[package]]
 name = "flink-crypto"
@@ -1237,6 +1266,13 @@ dependencies = [
 [[package]]
 name = "flink-node"
 version = "0.1.0"
+dependencies = [
+ "flink-mailbox",
+ "flink-net",
+ "flink-types",
+ "tokio",
+ "tracing",
+]
 
 [[package]]
 name = "flink-registry"
@@ -4734,6 +4770,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",

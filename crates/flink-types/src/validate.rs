@@ -177,8 +177,18 @@ impl Validate for pb::Envelope {
 impl Validate for pb::SealedContent {
     const MAX_ENCODED: usize = MAX_FRAME;
     fn validate(&self) -> Result<(), WireError> {
-        required("sender_device", self.sender_device.as_ref())?.validate()?;
-        check_hybrid_key(required("sender_account", self.sender_account.as_ref())?)?;
+        match (
+            &self.sender_device,
+            &self.sender_account,
+            self.sender_device_ref.is_empty(),
+        ) {
+            (Some(d), Some(a), true) => {
+                d.validate()?;
+                check_hybrid_key(a)?;
+            }
+            (None, None, false) => exact("sender_device_ref", &self.sender_device_ref, HASH_LEN)?,
+            _ => return Err(WireError::Limit("sender")),
+        }
         max_len(
             "signal_message",
             self.signal_message.len(),
@@ -457,7 +467,13 @@ impl Validate for pb::ChatContent {
                     .iter()
                     .try_for_each(|id| exact("receipt id", id, 16))
             }
-            Body::ContactAccept(a) => required("invite", a.invite.as_ref())?.validate(),
+            Body::ContactAccept(a) => {
+                if let Some(m) = &a.mailbox {
+                    exact("mailbox_secret", &m.mailbox_secret, HASH_LEN)?;
+                    exact("send_token", &m.send_token, HASH_LEN)?;
+                }
+                required("invite", a.invite.as_ref())?.validate()
+            }
         }
     }
 }
@@ -512,6 +528,32 @@ impl Validate for pb::DirectDelivery {
 
 impl Validate for pb::DirectAck {
     const MAX_ENCODED: usize = 16;
+    fn validate(&self) -> Result<(), WireError> {
+        Ok(())
+    }
+}
+
+impl Validate for pb::PresenceRecord {
+    const MAX_ENCODED: usize = 4096;
+    fn validate(&self) -> Result<(), WireError> {
+        max_len("addrs", self.addrs.len(), 8)?;
+        for a in &self.addrs {
+            max_len("addr", a.len(), 256)?;
+        }
+        Ok(())
+    }
+}
+
+impl Validate for pb::ContactRecord {
+    const MAX_ENCODED: usize = 512 * 1024;
+    fn validate(&self) -> Result<(), WireError> {
+        check_hybrid_key(required("account_key", self.account_key.as_ref())?)?;
+        max_len("devices", self.devices.len(), 16)
+    }
+}
+
+impl Validate for pb::StoredMessage {
+    const MAX_ENCODED: usize = 64 * 1024;
     fn validate(&self) -> Result<(), WireError> {
         Ok(())
     }

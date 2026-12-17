@@ -40,3 +40,11 @@ message DirectDelivery {
 message DirectAck {
   uint32 status = 1;
 }
+
+// DHT record under "flink/v1/presence/" + peer id: where an online device can be dialled for
+// direct delivery. Unsigned: the transport handshake proves the peer id, so a forged record
+// only makes a direct attempt fail and the sender falls back to the mailbox (D-033).
+message PresenceRecord {
+  repeated bytes addrs = 1;
+  uint64 expires = 2;
+}

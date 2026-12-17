@@ -53,6 +53,9 @@ pub fn verify_prekey_bundle(
     }
     let identity =
         IdentityKey::decode(&certificate.device_identity_key).map_err(|_| CryptoError)?;
+    if b.signal_device_id != certificate.signal_device_id {
+        return Err(CryptoError);
+    }
     let device_id = DeviceId::try_from(b.signal_device_id).map_err(|_| CryptoError)?;
     let pre_key = if b.prekey.is_empty() {
         None

@@ -34,6 +34,8 @@ fn device_cert() -> pb::DeviceCertificate {
         registration_id: 42,
         issued_at: 1_700_000_000,
         device_key: Some(hybrid_key(3)),
+        peer_id: String::new(),
+        signal_device_id: 5,
     }
 }
 

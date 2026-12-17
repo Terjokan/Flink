@@ -15,8 +15,9 @@ pub const MAILBOX_ROTATION_SECS: u64 = 30 * 86_400;
 /// Proof of work to create a mailbox and to post to a contact-request mailbox.
 pub const MAILBOX_POW_BITS: u32 = 18;
 pub const CONTACT_POW_BITS: u32 = 20;
-/// Contact requests are one small envelope.
-pub const CONTACT_MAX_ENVELOPE: usize = 4096;
+/// Contact requests are one small envelope: the 16 KiB bucket, because a hybrid device
+/// certificate (two ML-DSA-65 keys and a signature) alone is about 7.5 KiB (D-029).
+pub const CONTACT_MAX_ENVELOPE: usize = 16_384;
 
 /// Holders store only hashes of send tokens.
 pub fn send_token_hash(token: &[u8]) -> [u8; 32] {

@@ -8,6 +8,7 @@ fn main() -> std::io::Result<()> {
         "proto/registry.proto",
         "proto/chat.proto",
         "proto/net.proto",
+        "proto/local.proto",
     ];
     for p in &protos {
         println!("cargo:rerun-if-changed={p}");

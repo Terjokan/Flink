@@ -30,4 +30,8 @@ message SealedContent {
   // Account key of the sender: the device certificate is verified with it before it is parsed,
   // then the certificate must name the same key.
   HybridPublicKey sender_account = 5;
+  // Instead of fields 1 and 5, once the recipient knows the sending device: BLAKE3 of the
+  // device certificate. The recipient resolves it and checks that the certificate names the
+  // identity key libsignal authenticated in the outer layer.
+  bytes sender_device_ref = 6;
 }

@@ -46,6 +46,10 @@ message DeviceCertificate {
   uint64 issued_at = 5;
   // Hybrid key of the device, used for device-level signatures (mailbox, handshake).
   HybridPublicKey device_key = 6;
+  // libp2p peer id of the device's node, for direct delivery when both are online.
+  string peer_id = 7;
+  // libsignal device id (1..127) of this device.
+  uint32 signal_device_id = 8;
 }
 
 // Signed by the account key: a device is no longer valid.

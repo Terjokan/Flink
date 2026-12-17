@@ -11,3 +11,19 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+flink-types = { workspace = true }
+flink-crypto = { workspace = true }
+flink-store = { workspace = true }
+flink-mailbox = { workspace = true }
+async-trait = { workspace = true }
+uuid = { workspace = true }
+prost = { workspace = true }
+data-encoding = { workspace = true }
+blake3 = { workspace = true }
+zeroize = { workspace = true }
+chacha20poly1305 = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+futures-executor = { workspace = true }

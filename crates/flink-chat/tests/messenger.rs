@@ -1,0 +1,258 @@
+// M6: two accounts become contacts through an invite and exchange messages through a
+// mailbox holder; the recipient is offline while the sender sends; envelopes are deleted after
+// delivery.
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use flink_chat::{ChatEvent, Messenger, decode_invite_link, encode_invite_link};
+use flink_crypto::SecretBytes;
+use flink_mailbox::{HolderConfig, MailboxHolder, MailboxOwner, envelope_id};
+use flink_store::SqlStore;
+use flink_types::pb;
+use futures_executor::block_on;
+
+const NOW: u64 = 1_800_000_000;
+const HOLDER: &[u8] = b"holder";
+
+fn store(name: &str) -> SqlStore {
+    let dir = std::env::temp_dir().join(format!("flink-chat-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    SqlStore::open(&dir.join("db"), &SecretBytes::new([9; 32])).unwrap()
+}
+
+fn holder() -> MailboxHolder {
+    let mut cfg = HolderConfig::new(HOLDER.to_vec(), 1 << 30);
+    cfg.mailbox_pow_bits = 4;
+    cfg.contact_pow_bits = 8;
+    MailboxHolder::new(cfg)
+}
+
+fn register(h: &mut MailboxHolder, m: &Messenger<SqlStore>) {
+    h.create(&m.mailbox().create_request(0, 4, false)).unwrap();
+    h.create(&m.contact_mailbox().create_request(0, 4, true))
+        .unwrap();
+}
+
+/// What a client does after issuing tokens: upload their hashes to its holders.
+fn sync_tokens(h: &mut MailboxHolder, m: &Messenger<SqlStore>) {
+    let hashes = block_on(m.mailbox_token_hashes()).unwrap();
+    let add = hashes.iter().map(|x| x.to_vec()).collect();
+    let req = m
+        .mailbox()
+        .auth_request(
+            HOLDER,
+            pb::mailbox_auth::Action::Tokens(pb::MailboxTokens {
+                add,
+                remove: vec![],
+            }),
+            NOW,
+        )
+        .unwrap();
+    h.auth(&req, NOW).unwrap();
+}
+
+/// Fetch both mailboxes, process, delete what was processed.
+fn receive(h: &mut MailboxHolder, m: &mut Messenger<SqlStore>) -> Vec<ChatEvent> {
+    let mut events = Vec::new();
+    for owner in [m.mailbox().id(), m.contact_mailbox().id()] {
+        let o: &MailboxOwner = if owner == m.mailbox().id() {
+            m.mailbox()
+        } else {
+            m.contact_mailbox()
+        };
+        let req = o
+            .auth_request(
+                HOLDER,
+                pb::mailbox_auth::Action::Fetch(pb::MailboxFetch { max_envelopes: 64 }),
+                NOW,
+            )
+            .unwrap();
+        let frames = h.auth(&req, NOW).unwrap();
+        let mut done = Vec::new();
+        for f in frames {
+            if let Ok(ev) = block_on(m.process_frame(&f, NOW)) {
+                events.extend(ev);
+            }
+            done.push(envelope_id(&f).to_vec());
+        }
+        let o: &MailboxOwner = if owner == m.mailbox().id() {
+            m.mailbox()
+        } else {
+            m.contact_mailbox()
+        };
+        let del = o
+            .auth_request(
+                HOLDER,
+                pb::mailbox_auth::Action::Delete(pb::MailboxDelete { envelope_ids: done }),
+                NOW,
+            )
+            .unwrap();
+        h.auth(&del, NOW).unwrap();
+    }
+    events
+}
+
+fn deliver(h: &mut MailboxHolder, out: Vec<flink_chat::OutgoingEnvelope>) {
+    for e in out {
+        h.put(&e.frame, NOW).unwrap();
+    }
+}
+
+fn pair() -> (Messenger<SqlStore>, Messenger<SqlStore>, MailboxHolder) {
+    let mut h = holder();
+    let mut alice = block_on(Messenger::create(
+        store(&format!("a{}", rand_suffix())),
+        "Alice",
+        "",
+        NOW,
+    ))
+    .unwrap();
+    let mut bob = block_on(Messenger::create(
+        store(&format!("b{}", rand_suffix())),
+        "Bob \u{202E}evil",
+        "",
+        NOW,
+    ))
+    .unwrap();
+    bob.set_contact_pow_bits(8);
+    register(&mut h, &alice);
+    register(&mut h, &bob);
+    // Alice shows a QR code; Bob scans it.
+    let link = encode_invite_link(&block_on(alice.create_invite()).unwrap());
+    let invite = decode_invite_link(&link).unwrap();
+    let published = alice.published_prekeys().clone();
+    let (alice_id, out) = block_on(bob.start_contact(&invite, &published, NOW)).unwrap();
+    assert_eq!(alice_id, alice.account_id());
+    sync_tokens(&mut h, &bob);
+    deliver(&mut h, out);
+    let events = receive(&mut h, &mut alice);
+    let ChatEvent::ContactRequest {
+        account_id,
+        display_name,
+        safety_code,
+        from_invite,
+    } = &events[0]
+    else {
+        panic!("{events:?}")
+    };
+    assert_eq!(*account_id, bob.account_id());
+    assert_eq!(display_name, "Bob evil");
+    assert!(from_invite);
+    assert_eq!(
+        *safety_code,
+        block_on(bob.safety_code(&alice.account_id())).unwrap()
+    );
+    let (_ev, out) = block_on(alice.accept_contact(&bob.account_id(), NOW)).unwrap();
+    sync_tokens(&mut h, &alice);
+    deliver(&mut h, out);
+    let events = receive(&mut h, &mut bob);
+    assert!(
+        events.contains(&ChatEvent::ContactReady {
+            account_id: alice.account_id()
+        }),
+        "{events:?}"
+    );
+    (alice, bob, h)
+}
+
+fn rand_suffix() -> u64 {
+    u64::from_be_bytes(flink_crypto::random_array().unwrap())
+}
+
+#[test]
+fn invite_contact_and_offline_delivery_with_delete() {
+    let (mut alice, mut bob, mut h) = pair();
+    // Alice is offline: Bob sends three messages to her mailbox holders.
+    for text in [
+        "hi Alice",
+        "<script>alert(1)</script>",
+        "line1\nline2\u{202E}",
+    ] {
+        let (_id, out) = block_on(bob.send_text(&alice.account_id(), text, NOW)).unwrap();
+        assert_eq!(out.len(), 1);
+        deliver(&mut h, out);
+    }
+    assert_eq!(h.envelope_count(), 3);
+    // Alice comes online.
+    let events = receive(&mut h, &mut alice);
+    let mut texts: Vec<String> = events
+        .iter()
+        .filter_map(|e| {
+            if let ChatEvent::Message { text, .. } = e {
+                Some(text.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+    // Holders return envelopes in any order; the ratchet handles that. HTML stays plain text
+    // (the UI renders with textContent); bidi controls are removed.
+    texts.sort();
+    assert_eq!(
+        texts,
+        vec!["<script>alert(1)</script>", "hi Alice", "line1\nline2"]
+    );
+    // Deleted after delivery.
+    assert_eq!(h.envelope_count(), 0);
+    assert_eq!(h.used_bytes(), 0);
+    // Reply goes the other way; Bob knows Alice's certificate, so it is referenced by hash.
+    let (_id, out) = block_on(alice.send_text(&bob.account_id(), "hello Bob", NOW)).unwrap();
+    assert!(
+        out[0].frame.len() <= 16_384,
+        "reply should fit the 16 KiB bucket, got {}",
+        out[0].frame.len()
+    );
+    deliver(&mut h, out);
+    let events = receive(&mut h, &mut bob);
+    assert!(matches!(&events[0], ChatEvent::Message { text, .. } if text == "hello Bob"));
+}
+
+#[test]
+fn replayed_envelope_is_refused() {
+    let (mut alice, mut bob, _h) = pair();
+    let (_id, out) = block_on(bob.send_text(&alice.account_id(), "once", NOW)).unwrap();
+    let frame = out[0].frame.clone();
+    assert_eq!(block_on(alice.process_frame(&frame, NOW)).unwrap().len(), 1);
+    assert!(block_on(alice.process_frame(&frame, NOW)).is_err());
+}
+
+#[test]
+fn strangers_cannot_use_the_normal_mailbox() {
+    let (alice, mut bob, _h) = pair();
+    let mut carol = block_on(Messenger::create(
+        store(&format!("c{}", rand_suffix())),
+        "Carol",
+        "",
+        NOW,
+    ))
+    .unwrap();
+    // Carol is not a contact of Bob: she cannot send to anyone.
+    assert!(block_on(carol.send_text(&bob.account_id(), "x", NOW)).is_err());
+    // A tampered frame from Bob is refused by Alice.
+    let mut alice = alice;
+    let (_id, out) = block_on(bob.send_text(&alice.account_id(), "y", NOW)).unwrap();
+    let mut f = out[0].frame.clone();
+    f[100] ^= 1;
+    assert!(block_on(alice.process_frame(&f, NOW)).is_err());
+}
+
+#[test]
+fn account_survives_restart() {
+    let dir = std::env::temp_dir().join(format!("flink-chat-restart-{}", rand_suffix()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("db");
+    let key = SecretBytes::new([1; 32]);
+    let id = {
+        let m = block_on(Messenger::create(
+            SqlStore::open(&path, &key).unwrap(),
+            "Dora",
+            "",
+            NOW,
+        ))
+        .unwrap();
+        m.account_id()
+    };
+    let m = block_on(Messenger::load(SqlStore::open(&path, &key).unwrap())).unwrap();
+    assert_eq!(m.account_id(), id);
+    assert_eq!(m.display_name(), "Dora");
+}
