@@ -1,0 +1,326 @@
+// The desktop command layer end to end, without a window: two desktop hosts and relay nodes
+// on localhost. Covers the UI's commands: create, profile, add contact, accept, text, file,
+// download, image preview, history, settings, events and link checks, as the webview calls
+// them through `core_call`.
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::too_many_lines
+)]
+
+use std::path::Path;
+use std::time::Duration;
+
+use data_encoding::BASE64;
+use flink_desktop::Host;
+use flink_desktop::desktop_commands::dispatch;
+use flink_mailbox::BlobHolderConfig;
+use flink_net::{Multiaddr, NetConfig, NodeHandle, PeerId, identity};
+use flink_node::{FullNode, start_blob_node};
+use serde_json::{Value, json};
+use tokio::time::sleep;
+
+const RELAYS: usize = 6;
+
+async fn first_addr(h: &NodeHandle) -> Multiaddr {
+    loop {
+        if let Some(a) = h.listen_addrs().await.unwrap().into_iter().next() {
+            return a;
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn relays(dir: &Path) -> (Vec<FullNode>, Vec<(PeerId, Multiaddr)>) {
+    let mut nodes = Vec::new();
+    for i in 0..RELAYS {
+        let mut cfg = NetConfig::new(
+            identity::Keypair::generate_ed25519(),
+            vec!["/ip4/127.0.0.1/tcp/0".parse().unwrap()],
+        );
+        cfg.max_peers_per_ip_range = 1000;
+        let node = start_blob_node(
+            cfg,
+            1 << 30,
+            |_| {},
+            &dir.join(format!("relay{i}")),
+            BlobHolderConfig::new(1 << 30),
+        )
+        .await
+        .unwrap();
+        nodes.push(node);
+    }
+    let boot = nodes[0].handle.peer_id();
+    let addr = first_addr(&nodes[0].handle).await;
+    for n in &nodes[1..] {
+        n.handle.add_peer(boot, addr.clone()).await.unwrap();
+        n.handle.dial(addr.clone()).await.unwrap();
+        n.handle.handshake(boot).await.unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(20), n.handle.bootstrap()).await;
+    }
+    for n in &nodes {
+        let _ = tokio::time::timeout(Duration::from_secs(20), n.handle.bootstrap()).await;
+    }
+    (nodes, vec![(boot, addr)])
+}
+
+async fn call(h: &mut Host, cmd: &str, req: Value) -> Value {
+    match Box::pin(dispatch(h, cmd, &req)).await {
+        Ok(v) => v,
+        Err(e) => panic!("{cmd}: {}", e.code()),
+    }
+}
+
+async fn wait_event(h: &mut Host, kind: &str) -> Value {
+    for n in 1..=100u32 {
+        Box::pin(h.background(n)).await;
+        let events = call(h, "events", json!({})).await;
+        if let Some(e) = events
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["kind"] == kind)
+        {
+            return e.clone();
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    panic!("no {kind} event");
+}
+
+/// A 2x2 PNG (valid header; the preview check reads only the header).
+fn tiny_png() -> Vec<u8> {
+    let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x02\0\0\0\x02\x08\x06\0\0\0".to_vec();
+    b.extend_from_slice(&[0; 64]);
+    b
+}
+
+#[test]
+fn desktop_commands_end_to_end() {
+    let t = std::thread::Builder::new()
+        .stack_size(flink_core::STACK_SIZE)
+        .spawn(|| flink_core::create_runtime().unwrap().block_on(scenario()))
+        .unwrap();
+    t.join().unwrap();
+}
+
+async fn scenario() {
+    let dir = std::env::temp_dir().join(format!(
+        "flink-desktop-{}-{}",
+        std::process::id(),
+        flink_core::now_unix()
+    ));
+    let (_nodes, boot) = relays(&dir).await;
+    let mut alice = Host::new(dir.join("alice"), dir.join("alice-dl"), boot.clone());
+    let mut bob = Host::new(dir.join("bob"), dir.join("bob-dl"), boot);
+
+    let st = call(&mut alice, "status", json!({})).await;
+    assert_eq!(
+        (st["account"].as_bool(), st["platform"].as_str()),
+        (Some(false), Some("desktop"))
+    );
+    let pa = call(
+        &mut alice,
+        "create_account",
+        json!({ "name": "Alice", "passphrase": "alice passphrase 1" }),
+    )
+    .await;
+    call(
+        &mut bob,
+        "create_account",
+        json!({ "name": "Bob", "passphrase": "bob passphrase 12" }),
+    )
+    .await;
+    let st = call(&mut alice, "status", json!({})).await;
+    assert_eq!(
+        (
+            st["account"].as_bool(),
+            st["locked"].as_bool(),
+            st["network"].as_bool()
+        ),
+        (Some(true), Some(false), Some(true))
+    );
+
+    // Bob adds Alice from her link; she sees the request and accepts.
+    let link = pa["inviteLink"].as_str().unwrap();
+    let alice_id = call(&mut bob, "add_contact", json!({ "link": link })).await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let req = wait_event(&mut alice, "contact_request").await;
+    assert_eq!(req["name"], "Bob");
+    let bob_id = req["id"].as_str().unwrap().to_owned();
+    let contacts = call(&mut alice, "contacts", json!({})).await;
+    assert_eq!(contacts[0]["state"], "incoming");
+    call(&mut alice, "accept_contact", json!({ "id": bob_id })).await;
+    wait_event(&mut bob, "contact_ready").await;
+    assert_eq!(
+        call(&mut bob, "contacts", json!({})).await[0]["state"],
+        "accepted"
+    );
+
+    // Text both ways, kept in the history.
+    call(
+        &mut bob,
+        "send_text",
+        json!({ "id": alice_id, "text": "hi <b>Alice</b> https://example.org" }),
+    )
+    .await;
+    wait_event(&mut alice, "message").await;
+    let h = call(&mut alice, "history", json!({ "id": bob_id })).await;
+    assert_eq!(h[0]["text"], "hi <b>Alice</b> https://example.org");
+    assert_eq!(h[0]["outgoing"], false);
+    call(
+        &mut alice,
+        "send_text",
+        json!({ "id": bob_id, "text": "hello Bob" }),
+    )
+    .await;
+    wait_event(&mut bob, "message").await;
+    let hb = call(&mut bob, "history", json!({ "id": alice_id })).await;
+    assert_eq!(hb.as_array().unwrap().len(), 2);
+
+    // Safety code is the same on both sides; marking verified sticks.
+    let ca = call(&mut alice, "safety_code", json!({ "id": bob_id })).await;
+    let cb = call(&mut bob, "safety_code", json!({ "id": alice_id })).await;
+    assert_eq!(ca, cb);
+    call(&mut alice, "mark_verified", json!({ "id": bob_id })).await;
+    assert_eq!(
+        call(&mut alice, "contacts", json!({})).await[0]["verified"],
+        true
+    );
+
+    // A picture: sent, offered, downloaded on request, previewed after the header check.
+    let png = tiny_png();
+    call(&mut bob, "send_file", json!({ "id": alice_id, "name": "../pic.png", "mime": "image/png", "data": BASE64.encode(&png) })).await;
+    let ev = wait_event(&mut alice, "file").await;
+    assert_eq!(ev["name"], "_pic.png");
+    let h = call(&mut alice, "history", json!({ "id": bob_id })).await;
+    let offer = h
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| !m["file"].is_null())
+        .unwrap()
+        .clone();
+    let msg = offer["id"].as_str().unwrap();
+    let saved = call(
+        &mut alice,
+        "download_file",
+        json!({ "chat": bob_id, "message": msg }),
+    )
+    .await;
+    assert_eq!(
+        (
+            saved["name"].as_str(),
+            saved["image"].as_bool(),
+            saved["risky"].as_bool()
+        ),
+        (Some("_pic.png"), Some(true), Some(false))
+    );
+    assert_eq!(
+        std::fs::read(dir.join("alice-dl").join("_pic.png")).unwrap(),
+        png
+    );
+    let prev = call(
+        &mut alice,
+        "file_preview",
+        json!({ "chat": bob_id, "message": msg }),
+    )
+    .await;
+    assert_eq!(prev["mime"], "image/png");
+    assert_eq!(
+        BASE64
+            .decode(prev["data"].as_str().unwrap().as_bytes())
+            .unwrap(),
+        png
+    );
+
+    // A script is flagged risky and gets no preview.
+    call(&mut bob, "send_file", json!({ "id": alice_id, "name": "run.sh", "mime": "text/x-sh", "data": BASE64.encode(b"echo hi") })).await;
+    wait_event(&mut alice, "file").await;
+    let h = call(&mut alice, "history", json!({ "id": bob_id })).await;
+    let sh = h
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["file"]["name"] == "run.sh")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let saved = call(
+        &mut alice,
+        "download_file",
+        json!({ "chat": bob_id, "message": sh }),
+    )
+    .await;
+    assert_eq!(saved["risky"], true);
+    assert_eq!(
+        Box::pin(dispatch(
+            &mut alice,
+            "file_preview",
+            &json!({ "chat": bob_id, "message": sh })
+        ))
+        .await
+        .err()
+        .map(flink_ui_bridge::UiError::code),
+        Some("not_allowed")
+    );
+
+    // Refusals: non-web links, unknown commands and settings, bad ids, over-long text.
+    for (cmd, req) in [
+        ("open_link", json!({ "url": "javascript:alert(1)" })),
+        ("open_link", json!({ "url": "file:///etc/passwd" })),
+        ("open_link", json!({ "url": "https://example.org/\nx" })),
+        ("set_setting", json!({ "key": "anything", "value": "1" })),
+        ("nonsense", json!({})),
+        ("send_text", json!({ "id": "abc", "text": "x" })),
+        (
+            "send_text",
+            json!({ "id": bob_id, "text": "x".repeat(4001) }),
+        ),
+        ("history", json!({})),
+    ] {
+        assert!(
+            Box::pin(dispatch(&mut alice, cmd, &req)).await.is_err(),
+            "{cmd} {req}"
+        );
+    }
+
+    // A group with Bob.
+    let gid = call(
+        &mut alice,
+        "create_group",
+        json!({ "title": "Team", "members": [bob_id] }),
+    )
+    .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    wait_event(&mut bob, "group").await;
+    let groups = call(&mut bob, "groups", json!({})).await;
+    assert_eq!(
+        (groups[0]["title"].as_str(), groups[0]["member"].as_bool()),
+        (Some("Team"), Some(true))
+    );
+    call(
+        &mut alice,
+        "send_group_text",
+        json!({ "id": gid, "text": "welcome" }),
+    )
+    .await;
+    let mut got = false;
+    for n in 0..100u32 {
+        Box::pin(bob.background(n)).await;
+        let h = call(&mut bob, "history", json!({ "id": gid })).await;
+        if h.as_array().unwrap().iter().any(|m| m["text"] == "welcome") {
+            got = true;
+            break;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    assert!(got, "group message not received");
+    let _ = std::fs::remove_dir_all(&dir);
+}

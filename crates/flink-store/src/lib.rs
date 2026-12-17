@@ -2,6 +2,7 @@
 //! and IndexedDB in the browser (values sealed by the core), chosen by [`create_store`].
 #![forbid(unsafe_code)]
 
+mod browser_store;
 mod store;
 mod store_error;
 mod table;
@@ -13,6 +14,7 @@ mod sql_migrations;
 #[cfg(not(target_arch = "wasm32"))]
 mod sql_store;
 
+pub use browser_store::BrowserStore;
 pub use store::Store;
 pub use store_error::StoreError;
 pub use table::Table;
@@ -27,6 +29,9 @@ pub use sql_store::SqlStore;
 /// The store of this platform.
 #[cfg(not(target_arch = "wasm32"))]
 pub type PlatformStore = SqlStore;
+/// The store of this platform: records sealed by the core, kept in IndexedDB by the Worker.
+#[cfg(target_arch = "wasm32")]
+pub type PlatformStore = BrowserStore;
 
 /// Opens the platform store. Desktop: SQLCipher database file at `location`.
 #[cfg(not(target_arch = "wasm32"))]

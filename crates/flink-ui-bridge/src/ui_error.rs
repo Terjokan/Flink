@@ -1,0 +1,40 @@
+use flink_chat::ChatError;
+
+/// Error codes the UI turns into a human sentence (ui/i18n, "error.<code>").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiError {
+    NetworkUnavailable,
+    BadInvite,
+    WrongPassphrase,
+    NotAllowed,
+    TooLarge,
+    NotFound,
+    Failed,
+}
+
+impl UiError {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::NetworkUnavailable => "network_unavailable",
+            Self::BadInvite => "bad_invite",
+            Self::WrongPassphrase => "wrong_passphrase",
+            Self::NotAllowed => "not_allowed",
+            Self::TooLarge => "too_large",
+            Self::NotFound => "not_found",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+impl From<ChatError> for UiError {
+    fn from(e: ChatError) -> Self {
+        tracing::warn!(event = "ui.command_failed", error = %e);
+        match e {
+            ChatError::BadInvite => Self::BadInvite,
+            ChatError::UnknownContact => Self::NotFound,
+            ChatError::TooLong => Self::TooLarge,
+            ChatError::NotAllowed => Self::NotAllowed,
+            _ => Self::Failed,
+        }
+    }
+}

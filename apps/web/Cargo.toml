@@ -1,0 +1,30 @@
+[package]
+name = "flink-web"
+description = "Flink core for the browser: WebAssembly in a dedicated Worker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+flink-types = { workspace = true }
+flink-crypto = { workspace = true }
+flink-store = { workspace = true }
+flink-chat = { workspace = true }
+flink-ui-bridge = { workspace = true }
+serde_json = { workspace = true }
+wasm-bindgen = { version = "=0.2.108", default-features = false, features = ["std"] }
+wasm-bindgen-futures = { version = "=0.4.58", default-features = false, features = ["std"] }
+js-sys = { version = "=0.3.85", default-features = false, features = ["std"] }
+
+# Spec section 3: "WASM uses the getrandom JavaScript backend."
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom_03 = { package = "getrandom", version = "=0.3.4", features = ["wasm_js"] }
+getrandom_04 = { package = "getrandom", version = "=0.4.4", features = ["wasm_js"] }

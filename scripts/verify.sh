@@ -27,8 +27,9 @@ need_tool() {
 }
 
 step_fmt() { cargo fmt --all --check; }
-step_clippy() { cargo clippy --workspace --all-targets --locked -- -D warnings; }
-step_test() { cargo test --workspace --locked; }
+# The desktop shell embeds the compiled UI (target/ui-dist) at build time.
+step_clippy() { bash scripts/build_ui.sh && cargo clippy --workspace --all-targets --locked -- -D warnings; }
+step_test() { bash scripts/build_ui.sh && cargo test --workspace --locked; }
 step_deny() { need_tool cargo-deny deny && cargo deny --locked check; }
 step_audit() { need_tool cargo-audit audit && cargo audit; }
 step_vet() { need_tool cargo-vet vet && cargo vet --locked; }
@@ -76,7 +77,13 @@ step_ts() {
     "$tsc_bin" -p ui --noEmit
 }
 
-step_csp() { node scripts/check_csp.mjs; }
+# Static policy check, then the browser test of the built web app (Chromium via Playwright).
+step_csp() {
+    node scripts/check_csp.mjs || return 1
+    need_tool wasm-bindgen wasm-bindgen || return 1
+    bash scripts/build_web.sh || return 1
+    node scripts/ui_browser_test.mjs
+}
 step_test_keys() { bash scripts/check_release_keys.sh; }
 
 run_step "cargo fmt --check" step_fmt

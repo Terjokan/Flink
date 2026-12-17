@@ -95,6 +95,16 @@ impl<S: Store> Messenger<S> {
             .collect())
     }
 
+    /// The current states of all groups we are in (or were removed from).
+    pub async fn group_states(&self) -> Result<Vec<pb::GroupState>, ChatError> {
+        Ok(self
+            .groups()
+            .await?
+            .iter()
+            .filter_map(|g| parse_state(g).ok())
+            .collect())
+    }
+
     /// The current state of a group we are in (or were removed from).
     pub async fn group_state(&self, gid: &[u8; 32]) -> Result<Option<pb::GroupState>, ChatError> {
         self.load_group(gid)

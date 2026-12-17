@@ -73,3 +73,28 @@ because its "no unsafe in own crates" grep matched the doc comment "unsafe chara
 The grep in `verify.sh` now matches only unsafe blocks, functions, impls, traits and externs,
 and a grep error (exit code 2) now fails the step instead of passing. The fix is checked in the
 next gate.
+
+## M8 Groups and multi-device, M9 Files, 2026-12-17
+
+Command: `bash scripts/gate.sh 11bc006`. All 11 steps PASS:
+
+```
+PASS  cargo fmt --check
+PASS  cargo clippy -D warnings
+PASS  cargo test
+PASS  cargo deny
+PASS  cargo audit
+PASS  cargo vet
+PASS  cargo geiger report
+PASS  fuzz smoke (60s per target)
+PASS  typescript type check
+PASS  UI CSP check
+PASS  release key set is not the test set
+```
+
+131 tests passed, 0 failed, among them the M9 gate tests (1 GiB transfer, corrupted chunk
+detected and fetched from another source, resumed download fetches only the missing chunks,
+relay download with the sender offline, opt-in swarm) and the M8 tests (removed member cannot
+read, revoked device refused). The geiger step passed with the corrected unsafe-code check.
+Fuzz smoke: 12 targets x 60 s, no crash. Measured once outside the gate (debug build): 1 GiB
+encrypt and store 151 s, download, verify and decrypt 151 s on localhost.

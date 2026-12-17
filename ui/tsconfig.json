@@ -9,7 +9,7 @@
     "noUncheckedIndexedAccess": true,
     "noFallthroughCasesInSwitch": true,
     "exactOptionalPropertyTypes": true,
-    "outDir": "dist",
+    "outDir": "js",
     "rootDir": "src",
     "sourceMap": false,
     "removeComments": true,

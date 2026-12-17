@@ -65,3 +65,9 @@ allow = ["blessing", "WTFPL"]
 [[licenses.exceptions]]
 crate = "webpki-roots"
 allow = ["CDLA-Permissive-2.0"]
+
+# Build-time only, through the GTK system-deps of the Tauri webview (D-048). The LLVM exception
+# only adds permissions to Apache-2.0.
+[[licenses.exceptions]]
+crate = "target-lexicon"
+allow = ["Apache-2.0 WITH LLVM-exception"]

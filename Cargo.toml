@@ -13,6 +13,9 @@ members = [
     "crates/flink-node",
     "tools/ceremony",
     "sim",
+    "crates/flink-ui-bridge",
+    "apps/web",
+    "apps/desktop",
 ]
 default-members = [
     "crates/flink-types",
@@ -27,6 +30,8 @@ default-members = [
     "crates/flink-node",
     "tools/ceremony",
     "sim",
+    "crates/flink-ui-bridge",
+    "apps/web",
 ]
 
 [workspace.package]
@@ -53,6 +58,8 @@ dbg_macro = "deny"
 todo = "warn"
 
 [workspace.dependencies]
+# Not security-relevant (spec section 3): draws invite QR codes. No default features (no image crate).
+qrcode = { version = "=0.15.0", default-features = false, features = ["std"] }
 # Own crates
 flink-types = { path = "crates/flink-types" }
 flink-crypto = { path = "crates/flink-crypto" }
@@ -60,6 +67,7 @@ flink-store = { path = "crates/flink-store" }
 flink-net = { path = "crates/flink-net" }
 flink-registry = { path = "crates/flink-registry" }
 flink-chat = { path = "crates/flink-chat" }
+flink-ui-bridge = { path = "crates/flink-ui-bridge" }
 flink-update = { path = "crates/flink-update" }
 flink-core = { path = "crates/flink-core" }
 flink-node = { path = "crates/flink-node" }

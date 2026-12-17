@@ -40,7 +40,10 @@ export function parseCsp(text) {
   return map;
 }
 
-export function checkCsp(file, csp) {
+// Tauri 2's own IPC channel: allowed in the desktop policy only.
+const TAURI_IPC = ["ipc:", "http://ipc.localhost"];
+
+export function checkCsp(file, csp, extraConnect = []) {
   const map = parseCsp(csp);
   for (const [dir, want] of Object.entries(REQUIRED_CSP)) {
     const got = map.get(dir);
@@ -53,7 +56,7 @@ export function checkCsp(file, csp) {
   if (!connect) fail(file, "missing directive connect-src");
   else {
     for (const src of connect) {
-      if (src === "'self'") continue;
+      if (src === "'self'" || extraConnect.includes(src)) continue;
       if (/^(wss|https):\/\/[a-z0-9.-]+(:\d+)?$/.test(src) && !src.includes("*")) continue;
       fail(file, `connect-src entry not allowed: ${src}`);
     }
@@ -111,7 +114,7 @@ function checkTs(file) {
 }
 
 const htmlFiles = [...walk("ui"), ...walk("apps/web/static")].filter((f) => extname(f) === ".html");
-const tsFiles = walk("ui").filter((f) => extname(f) === ".ts");
+const tsFiles = [...walk("ui"), ...walk("apps/web/src")].filter((f) => extname(f) === ".ts" && !f.endsWith(".d.ts"));
 
 for (const f of htmlFiles) checkHtml(f);
 for (const f of tsFiles) checkTs(f);
@@ -121,8 +124,18 @@ if (existsSync(tauriConf)) {
   const conf = JSON.parse(readFileSync(tauriConf, "utf8"));
   const csp = conf?.app?.security?.csp;
   if (typeof csp !== "string") fail(tauriConf, "app.security.csp must be a string");
-  else checkCsp(tauriConf, csp);
+  else checkCsp(tauriConf, csp, TAURI_IPC);
   if (conf?.app?.withGlobalTauri) fail(tauriConf, "withGlobalTauri must be false");
+  if (conf?.plugins && Object.keys(conf.plugins).length > 0) fail(tauriConf, "no Tauri plugins may be configured");
+  if (conf?.app?.security?.dangerousDisableAssetCspModification) fail(tauriConf, "CSP modification must stay on");
+  // Capabilities: the webview may call the single core command and nothing else.
+  const capDir = "apps/desktop/capabilities";
+  for (const f of walk(capDir).filter((x) => extname(x) === ".json")) {
+    const cap = JSON.parse(readFileSync(f, "utf8"));
+    const perms = cap.permissions ?? [];
+    if (perms.length !== 1 || perms[0] !== "allow-core-call") fail(f, `capability permissions must be exactly ["allow-core-call"], got ${JSON.stringify(perms)}`);
+    if (cap.remote) fail(f, "remote URLs must not get capabilities");
+  }
 }
 
 if (htmlFiles.length === 0) console.log("no HTML files yet");

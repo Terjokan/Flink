@@ -542,6 +542,15 @@ impl Validate for pb::DeviceLinkRequest {
     }
 }
 
+fn check_file_manifest(f: &pb::FileManifest) -> Result<(), WireError> {
+    max_len("file name", f.name.len(), MAX_FILE_NAME)?;
+    max_len("mime", f.mime.len(), MAX_MIME)?;
+    exact("file key", &f.key, HASH_LEN)?;
+    hashes("chunk_hashes", &f.chunk_hashes, MAX_CHUNKS)?;
+    strings("holders", &f.holders, MAX_HOLDERS, 128)?;
+    exact("blob_id", &f.blob_id, HASH_LEN)
+}
+
 impl Validate for pb::ChatContent {
     const MAX_ENCODED: usize = MAX_CHAT_CONTENT;
     fn validate(&self) -> Result<(), WireError> {
@@ -549,14 +558,7 @@ impl Validate for pb::ChatContent {
         exact_or_empty("group_id", &self.group_id, HASH_LEN)?;
         match required("body", self.body.as_ref())? {
             Body::Text(t) => max_len("text", t.body.len(), MAX_TEXT),
-            Body::File(f) => {
-                max_len("file name", f.name.len(), MAX_FILE_NAME)?;
-                max_len("mime", f.mime.len(), MAX_MIME)?;
-                exact("file key", &f.key, HASH_LEN)?;
-                hashes("chunk_hashes", &f.chunk_hashes, MAX_CHUNKS)?;
-                strings("holders", &f.holders, MAX_HOLDERS, 128)?;
-                exact("blob_id", &f.blob_id, HASH_LEN)
-            }
+            Body::File(f) => check_file_manifest(f),
             Body::GroupUpdate(g) => required("state", g.state.as_ref())?.validate(),
             Body::SenderKeyDistribution(d) => max_len("sender key", d.len(), 4096),
             Body::Call(c) => {
@@ -758,8 +760,14 @@ impl Validate for pb::OwnDevices {
 }
 
 impl Validate for pb::StoredMessage {
-    const MAX_ENCODED: usize = 64 * 1024;
+    const MAX_ENCODED: usize = 128 * 1024;
     fn validate(&self) -> Result<(), WireError> {
-        Ok(())
+        exact("message_id", &self.message_id, 16)?;
+        exact("chat_id", &self.chat_id, HASH_LEN)?;
+        if !self.sender_account.is_empty() {
+            exact("sender_account", &self.sender_account, HASH_LEN)?;
+        }
+        max_len("text", self.text.len(), MAX_TEXT)?;
+        self.file.as_ref().map_or(Ok(()), check_file_manifest)
     }
 }

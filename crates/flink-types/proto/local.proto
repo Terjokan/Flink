@@ -3,6 +3,7 @@ syntax = "proto3";
 package flink.v1;
 
 import "identity.proto";
+import "chat.proto";
 
 message DeviceRecord {
   // SignedObject(DeviceCertificate), verified when stored.
@@ -75,6 +76,10 @@ message StoredMessage {
   uint64 received_at = 5;
   string text = 6;
   bool delivered = 7;
+  // A received or sent file offer (the key stays in the encrypted store).
+  FileManifest file = 8;
+  // Author account in a group chat (empty in 1:1 chats).
+  bytes sender_account = 9;
 }
 
 // Existing device -> new device over the link channel (sealed with the link key).

@@ -1,0 +1,11 @@
+# HTTP headers for every file of the web app (spec section 7). The CSP meta tag in index.html
+# cannot carry frame-ancestors, and the Worker gets its policy only from these headers.
+# connect-src must list the relay hosts from the signed manifest when browser networking exists.
+/*
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob:; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types flink-worker
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: require-corp
+  Cross-Origin-Resource-Policy: same-origin
+  Permissions-Policy: geolocation=(), camera=(), microphone=(self), payment=(), usb=()

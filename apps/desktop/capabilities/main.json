@@ -1,0 +1,6 @@
+{
+  "identifier": "main",
+  "description": "The main window may call the core through the single validated command and nothing else (no file system, shell, HTTP or opener plugin).",
+  "windows": ["main"],
+  "permissions": ["allow-core-call"]
+}

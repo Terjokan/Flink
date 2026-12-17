@@ -1,0 +1,24 @@
+[package]
+name = "flink-ui-bridge"
+description = "Flink UI commands answered from the local store, shared by the desktop and browser shells"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+flink-types = { workspace = true }
+flink-crypto = { workspace = true }
+flink-store = { workspace = true }
+flink-chat = { workspace = true }
+data-encoding = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+futures-executor = { workspace = true }

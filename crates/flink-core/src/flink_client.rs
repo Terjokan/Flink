@@ -25,6 +25,25 @@ const STATUS_OK: u32 = 0;
 /// Direct deliveries we answer with this when the frame could not be processed.
 const STATUS_REFUSED: u32 = 1;
 
+fn stored(
+    chat: &[u8; 32],
+    id: &[u8; 16],
+    sent_at: u64,
+    now: u64,
+    outgoing: bool,
+    text: &str,
+) -> pb::StoredMessage {
+    pb::StoredMessage {
+        message_id: id.to_vec(),
+        chat_id: chat.to_vec(),
+        outgoing,
+        sent_at,
+        received_at: now,
+        text: text.to_owned(),
+        ..Default::default()
+    }
+}
+
 pub fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -328,6 +347,9 @@ impl<S: Store> FlinkClient<S> {
         now: u64,
     ) -> Result<[u8; 16], CoreError> {
         let (id, out) = self.messenger.send_text(contact_id, text, now).await?;
+        self.messenger
+            .save_message(&stored(contact_id, &id, now, now, true, text))
+            .await?;
         self.deliver_all(out).await?;
         Ok(id)
     }
@@ -339,7 +361,63 @@ impl<S: Store> FlinkClient<S> {
         manifest: pb::FileManifest,
         now: u64,
     ) -> Result<[u8; 16], CoreError> {
-        let (id, out) = self.messenger.send_file(contact_id, manifest, now).await?;
+        let (id, out) = self
+            .messenger
+            .send_file(contact_id, manifest.clone(), now)
+            .await?;
+        let record = pb::StoredMessage {
+            file: Some(manifest),
+            ..stored(contact_id, &id, now, now, true, "")
+        };
+        self.messenger.save_message(&record).await?;
+        self.deliver_all(out).await?;
+        Ok(id)
+    }
+
+    /// Creates a group with accepted contacts and sends them the first state.
+    pub async fn create_group(
+        &mut self,
+        title: &str,
+        members: &[[u8; 32]],
+        now: u64,
+    ) -> Result<[u8; 32], CoreError> {
+        let (gid, out) = self.messenger.create_group(title, members, now).await?;
+        self.deliver_all(out).await?;
+        Ok(gid)
+    }
+
+    /// Adds an accepted contact to a group we administer (new epoch, new sender keys).
+    pub async fn add_group_member(
+        &mut self,
+        gid: &[u8; 32],
+        member: &[u8; 32],
+        now: u64,
+    ) -> Result<(), CoreError> {
+        let out = self.messenger.add_group_member(gid, member, now).await?;
+        self.deliver_all(out).await
+    }
+
+    /// Removes a member from a group we administer (new epoch, new sender keys).
+    pub async fn remove_group_member(
+        &mut self,
+        gid: &[u8; 32],
+        member: &[u8; 32],
+        now: u64,
+    ) -> Result<(), CoreError> {
+        let out = self.messenger.remove_group_member(gid, member, now).await?;
+        self.deliver_all(out).await
+    }
+
+    pub async fn send_group_text(
+        &mut self,
+        gid: &[u8; 32],
+        text: &str,
+        now: u64,
+    ) -> Result<[u8; 16], CoreError> {
+        let (id, out) = self.messenger.send_group_text(gid, text, now).await?;
+        let mut record = stored(gid, &id, now, now, true, text);
+        record.sender_account = self.messenger.account_id().to_vec();
+        self.messenger.save_message(&record).await?;
         self.deliver_all(out).await?;
         Ok(id)
     }
@@ -426,7 +504,60 @@ impl<S: Store> FlinkClient<S> {
         for contact in [false, true] {
             events.extend(self.receive_mailbox(contact, now).await?);
         }
+        for e in &events {
+            if let Err(err) = self.record_event(e, now).await {
+                tracing::warn!(event = "client.history_failed", error = %err);
+            }
+        }
         Ok(events)
+    }
+
+    /// Keeps messages, file offers and delivery marks in the local history.
+    async fn record_event(&self, e: &ChatEvent, now: u64) -> Result<(), CoreError> {
+        let m = match e {
+            ChatEvent::Message {
+                account_id,
+                message_id,
+                sent_at,
+                text,
+            } => stored(account_id, message_id, *sent_at, now, false, text),
+            ChatEvent::GroupMessage {
+                group_id,
+                account_id,
+                message_id,
+                sent_at,
+                text,
+            } => pb::StoredMessage {
+                sender_account: account_id.to_vec(),
+                ..stored(group_id, message_id, *sent_at, now, false, text)
+            },
+            ChatEvent::SentElsewhere {
+                to_account,
+                message_id,
+                text,
+            } => stored(to_account, message_id, now, now, true, text),
+            ChatEvent::FileOffered {
+                account_id,
+                message_id,
+                manifest,
+                ..
+            } => pb::StoredMessage {
+                file: Some((**manifest).clone()),
+                ..stored(account_id, message_id, now, now, false, "")
+            },
+            ChatEvent::Delivered {
+                account_id,
+                message_ids,
+            } => {
+                for id in message_ids {
+                    self.messenger.mark_delivered(account_id, id).await?;
+                }
+                return Ok(());
+            }
+            _ => return Ok(()),
+        };
+        self.messenger.save_message(&m).await?;
+        Ok(())
     }
 
     /// Processes queued direct deliveries.
