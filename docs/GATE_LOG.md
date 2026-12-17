@@ -33,3 +33,43 @@ PQXDH and SPQR, out-of-order delivery and replay rejection; storage tests: encry
 plaintext and no SQLite header in any file), wrong key refused, v1 to v2 migration keeps data,
 passphrase key file. Fuzz smoke: 7 targets x 60 s, no crash.
 Not tested: OS keychain on any platform (no Secret Service, macOS or Windows here).
+
+## M4 Networking, 2026-12-17
+
+Command: `bash scripts/gate.sh da57184`. 10 PASS, 1 FAIL: clippy (`too_many_lines`, 103/100, in
+`flink_net::start_node`). Fixed by splitting the function; the fix is in the M5 commit, whose gate
+below covers it.
+
+## M5 Mailbox, availability, simulator, 2026-12-17
+
+Command: `bash scripts/gate.sh c4f340e`. All 11 steps PASS. 100 tests.
+
+## M6 Messaging, 2026-12-17
+
+A gate on aa0681e was started as a background job and stopped at the 30-minute job limit before
+it finished: no result. M6 is covered by the M6+M7 gate below.
+
+## M6 Messaging and M7 Registry, 2026-12-17
+
+Command: `bash scripts/gate.sh 41613bf`. 10 PASS, 1 FAIL:
+
+```
+PASS  cargo fmt --check
+PASS  cargo clippy -D warnings
+PASS  cargo test
+PASS  cargo deny
+PASS  cargo audit
+PASS  cargo vet
+FAIL  cargo geiger report
+PASS  fuzz smoke (60s per target)
+PASS  typescript type check
+PASS  UI CSP check
+PASS  release key set is not the test set
+```
+
+118 tests passed, 0 failed. Fuzz smoke: 9 targets x 60 s, no crash. The geiger step FAILED
+because its "no unsafe in own crates" grep matched the doc comment "unsafe characters removed" in
+`flink-chat/src/display_text.rs` (a false positive; every crate has `#![forbid(unsafe_code)]`).
+The grep in `verify.sh` now matches only unsafe blocks, functions, impls, traits and externs,
+and a grep error (exit code 2) now fails the step instead of passing. The fix is checked in the
+next gate.

@@ -46,7 +46,16 @@ pub enum ChatEvent {
         sent_at: u64,
         text: String,
     },
-    /// Any other content kind (files, calls) for later layers.
+    /// A contact sent a file: nothing is downloaded or opened until the person asks.
+    FileOffered {
+        account_id: [u8; 32],
+        message_id: [u8; 16],
+        /// Sanitised name for display and saving.
+        name: String,
+        size: u64,
+        manifest: Box<flink_types::pb::FileManifest>,
+    },
+    /// Any other content kind (calls) for later layers.
     Other {
         account_id: [u8; 32],
         content: Vec<u8>,

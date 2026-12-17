@@ -79,3 +79,43 @@ message MailboxResponse {
   repeated bytes envelopes = 2;
   StorageProbeReply probe = 3;
 }
+
+// Encrypted file blobs (spec section 4): chunks verified against their hashes by holders and
+// by downloaders; the blob id is BLAKE3 over the ordered chunk hashes.
+message BlobCreate {
+  bytes blob_id = 1;
+  repeated bytes chunk_hashes = 2;
+  // Plaintext size of the file (decides the chunk count).
+  uint64 size = 3;
+  uint64 expires_hour = 4;
+  // Proof of work over the blob id (flink/v1/blob-pow).
+  bytes pow_nonce = 5;
+}
+
+message BlobPut {
+  bytes blob_id = 1;
+  uint32 index = 2;
+  bytes data = 3;
+}
+
+message BlobGet {
+  bytes blob_id = 1;
+  uint32 index = 2;
+}
+
+message BlobRequest {
+  oneof request {
+    BlobCreate create = 1;
+    BlobPut put = 2;
+    BlobGet get = 3;
+    // The chunk hashes and size of a blob.
+    bytes index = 4;
+  }
+}
+
+message BlobResponse {
+  uint32 status = 1;
+  bytes data = 2;
+  repeated bytes chunk_hashes = 3;
+  uint64 size = 4;
+}

@@ -14,6 +14,7 @@ workspace = true
 flink-types = { workspace = true }
 flink-crypto = { workspace = true }
 blake3 = { workspace = true }
+data-encoding = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 

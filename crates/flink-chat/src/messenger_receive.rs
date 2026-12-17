@@ -319,6 +319,13 @@ impl<S: Store> Messenger<S> {
                     .await?;
                 Ok(Vec::new())
             }
+            (Body::File(f), Origin::Contact(_)) if accepted => Ok(vec![ChatEvent::FileOffered {
+                account_id: id,
+                message_id,
+                name: crate::sanitize_file_name(&f.name),
+                size: f.size,
+                manifest: Box::new(f),
+            }]),
             (Body::Receipt(r), Origin::Contact(_)) => {
                 let ids = r
                     .message_ids

@@ -31,12 +31,20 @@ pub fn now_unix() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// The local blob store a client serves its own files (and, opt-in, its downloads) from.
+pub type SharedBlobs = std::sync::Arc<std::sync::Mutex<flink_mailbox::BlobHolder>>;
+
 /// One account on one device, online through a libp2p node.
 pub struct FlinkClient<S: Store> {
-    messenger: Messenger<S>,
-    net: NodeHandle,
+    pub(crate) messenger: Messenger<S>,
+    pub(crate) net: NodeHandle,
     direct: mpsc::Receiver<Vec<u8>>,
     mailbox_pow_bits: u32,
+    pub(crate) blobs: Option<SharedBlobs>,
+    /// Recipient-group swarm (spec section 4): serve downloaded chunks to others. Off by default.
+    pub(crate) share_downloads: bool,
+    pub(crate) blob_pow_bits: u32,
+    pub(crate) max_file_size: u64,
 }
 
 /// Direct deliveries waiting to be processed. When full, senders are refused and use the
@@ -44,9 +52,31 @@ pub struct FlinkClient<S: Store> {
 const DIRECT_QUEUE: usize = 256;
 
 /// Accepts direct deliveries while the app is busy: a frame is acknowledged once it is queued
-/// for processing (D-034). Other request kinds are not served by clients.
-async fn accept_direct(mut inbound: mpsc::Receiver<InboundRequest>, queue: mpsc::Sender<Vec<u8>>) {
+/// for processing (D-034). With a blob store, also serves chunk and index reads (never
+/// uploads). Other request kinds are not served by clients.
+async fn accept_direct(
+    mut inbound: mpsc::Receiver<InboundRequest>,
+    queue: mpsc::Sender<Vec<u8>>,
+    blobs: Option<SharedBlobs>,
+) {
     while let Some(req) = inbound.recv().await {
+        if req.kind == RpcKind::Blob {
+            let read_only = decode_limited::<pb::BlobRequest>(&req.payload).is_ok_and(|r| {
+                matches!(
+                    r.request,
+                    Some(pb::blob_request::Request::Get(_) | pb::blob_request::Request::Index(_))
+                )
+            });
+            let response = match (&blobs, read_only) {
+                (Some(b), true) => b
+                    .lock()
+                    .map(|mut h| h.handle_request(&req.payload, now_unix()))
+                    .unwrap_or_default(),
+                _ => continue,
+            };
+            req.respond(response).await;
+            continue;
+        }
         if req.kind != RpcKind::Direct {
             continue;
         }
@@ -65,15 +95,29 @@ impl<S: Store> FlinkClient<S> {
         net: NodeHandle,
         inbound: mpsc::Receiver<InboundRequest>,
     ) -> Result<Self, CoreError> {
+        Self::new_with_blobs(messenger, net, inbound, None)
+    }
+
+    /// Like [`Self::new`], with a local blob store for sending files.
+    pub fn new_with_blobs(
+        messenger: Messenger<S>,
+        net: NodeHandle,
+        inbound: mpsc::Receiver<InboundRequest>,
+        blobs: Option<SharedBlobs>,
+    ) -> Result<Self, CoreError> {
         let runtime = tokio::runtime::Handle::try_current()
             .map_err(|_| CoreError::Net("no runtime".into()))?;
         let (tx, direct) = mpsc::channel(DIRECT_QUEUE);
-        runtime.spawn(accept_direct(inbound, tx));
+        runtime.spawn(accept_direct(inbound, tx, blobs.clone()));
         Ok(Self {
             messenger,
             net,
             direct,
             mailbox_pow_bits: MAILBOX_POW_BITS,
+            blobs,
+            share_downloads: false,
+            blob_pow_bits: flink_mailbox::BLOB_POW_BITS,
+            max_file_size: flink_types::limits::MAX_FILE_SIZE,
         })
     }
 
@@ -288,6 +332,18 @@ impl<S: Store> FlinkClient<S> {
         Ok(id)
     }
 
+    /// Sends a file manifest (from [`Self::share_file`]) to a contact as an E2E message.
+    pub async fn send_file(
+        &mut self,
+        contact_id: &[u8; 32],
+        manifest: pb::FileManifest,
+        now: u64,
+    ) -> Result<[u8; 16], CoreError> {
+        let (id, out) = self.messenger.send_file(contact_id, manifest, now).await?;
+        self.deliver_all(out).await?;
+        Ok(id)
+    }
+
     async fn deliver_all(&self, out: Vec<OutgoingEnvelope>) -> Result<(), CoreError> {
         for e in out {
             self.deliver(&e).await?;
@@ -338,7 +394,7 @@ impl<S: Store> FlinkClient<S> {
     }
 
     /// Connects to a device through its presence record (or an existing connection).
-    async fn try_connect(&self, peer: PeerId) -> bool {
+    pub(crate) async fn try_connect(&self, peer: PeerId) -> bool {
         if self.net.handshake(peer).await.is_ok() {
             return true;
         }

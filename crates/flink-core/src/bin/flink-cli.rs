@@ -175,6 +175,14 @@ fn print_event(e: &ChatEvent) {
             println!("[{}] {}", hex8(account_id), strip_unsafe_chars(text, true));
         }
         ChatEvent::Delivered { message_ids, .. } => println!("delivered: {}", message_ids.len()),
+        ChatEvent::FileOffered {
+            account_id,
+            name,
+            size,
+            ..
+        } => {
+            println!("[{}] file '{name}' ({size} bytes)", hex8(account_id));
+        }
         ChatEvent::GroupMessage {
             group_id,
             account_id,

@@ -103,3 +103,10 @@ path = "fuzz_targets/registry_inputs.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "blob_inputs"
+path = "fuzz_targets/blob_inputs.rs"
+test = false
+doc = false
+bench = false

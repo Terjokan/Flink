@@ -45,7 +45,15 @@ step_geiger() {
     grep -q 'Symbols:' target/reports/geiger.txt || { echo "geiger produced no report"; cat target/reports/geiger.txt | tail -20; return 1; }
     echo "geiger report written to target/reports/geiger.txt"
     # Own crates must show zero unsafe; the compiler enforces it with forbid(unsafe_code).
-    ! grep -R --include='*.rs' -n 'unsafe ' crates tools sim apps/web/src apps/desktop/src 2>/dev/null | grep -v 'forbid(unsafe_code)' | grep -v '^\s*//'
+    # Matches unsafe blocks, functions, impls and traits; comments and doc text are skipped.
+    # Only existing directories: a grep error (exit 2) must not count as "no match".
+    local dirs=()
+    for d in crates tools sim apps/web/src apps/desktop/src; do [ -d "$d" ] && dirs+=("$d"); done
+    local hits
+    hits=$(grep -R --include='*.rs' -nE '^[^/]*\bunsafe[[:space:]]*(\{|fn\b|impl\b|trait\b|extern\b)' "${dirs[@]}")
+    local rc=$?
+    if [ "$rc" -eq 0 ]; then echo "unsafe code in own crates:"; echo "$hits"; return 1; fi
+    [ "$rc" -eq 1 ] || { echo "unsafe-code search failed"; return 1; }
 }
 
 step_fuzz() {

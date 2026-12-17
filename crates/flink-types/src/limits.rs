@@ -67,3 +67,7 @@ pub const MAX_GROUP_DEVICES: usize = 400;
 pub const X25519_PUBLIC_LEN: usize = 33;
 /// libsignal serialised Kyber-1024 ciphertext (type byte + 1568).
 pub const KYBER_1024_CIPHERTEXT_LEN: usize = 1569;
+/// A file chunk on the wire: 1 MiB plaintext plus the Poly1305 tag.
+pub const MAX_CHUNK_CIPHERTEXT: usize = (1 << 20) + 16;
+/// Largest file (spec section 4: 2 GiB, configurable).
+pub const MAX_FILE_SIZE: u64 = 2 << 30;

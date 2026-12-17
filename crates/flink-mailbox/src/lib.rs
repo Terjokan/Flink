@@ -11,6 +11,7 @@
 
 mod availability_model;
 pub(crate) mod availability_table;
+mod blob_holder;
 mod holder_selection;
 mod mailbox_error;
 mod mailbox_holder;
@@ -20,6 +21,7 @@ mod probe_tracker;
 
 pub use availability_model::AvailabilityModel;
 pub use availability_table::AvailabilityTable;
+pub use blob_holder::{BLOB_POW_BITS, BlobHolder, BlobHolderConfig, StagedBlob};
 pub use holder_selection::{SELECTION_TARGET, level_probability, select_holders};
 pub use mailbox_error::MailboxError;
 pub use mailbox_holder::{HolderConfig, MailboxHolder};

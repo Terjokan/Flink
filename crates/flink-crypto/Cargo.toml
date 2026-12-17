@@ -20,6 +20,7 @@ sha2 = { workspace = true }
 sha3 = { workspace = true }
 blake3 = { workspace = true }
 chacha20poly1305 = { workspace = true }
+aead-stream = { workspace = true }
 aes-gcm = { workspace = true }
 argon2 = { workspace = true }
 zeroize = { workspace = true }

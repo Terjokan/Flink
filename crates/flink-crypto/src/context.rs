@@ -45,11 +45,13 @@ pub enum Context {
     ContactSendToken,
     GroupDistributionId,
     DeviceList,
+    ChunkHash,
+    BlobPow,
 }
 
 impl Context {
     /// Every context, for the uniqueness test.
-    pub const ALL: [Context; 43] = [
+    pub const ALL: [Context; 45] = [
         Self::AccountEd25519Seed,
         Self::AccountMlDsaSeed,
         Self::DeviceEd25519Seed,
@@ -93,6 +95,8 @@ impl Context {
         Self::ContactSendToken,
         Self::GroupDistributionId,
         Self::DeviceList,
+        Self::ChunkHash,
+        Self::BlobPow,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -140,6 +144,8 @@ impl Context {
             Self::ContactSendToken => "flink/v1/contact-send-token",
             Self::GroupDistributionId => "flink/v1/group-distribution-id",
             Self::DeviceList => "flink/v1/device-list",
+            Self::ChunkHash => "flink/v1/chunk-hash",
+            Self::BlobPow => "flink/v1/blob-pow",
         }
     }
 

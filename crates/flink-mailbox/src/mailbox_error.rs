@@ -29,6 +29,10 @@ pub enum MailboxError {
     RateLimited,
     #[error("unsupported version")]
     Version,
+    #[error("chunk does not match its hash")]
+    BadHash,
+    #[error("storage error")]
+    Io,
 }
 
 impl MailboxError {
@@ -47,6 +51,8 @@ impl MailboxError {
             Self::ProofOfWork => 11,
             Self::RateLimited => 12,
             Self::Version => 13,
+            Self::BadHash => 14,
+            Self::Io => 15,
         }
     }
 }

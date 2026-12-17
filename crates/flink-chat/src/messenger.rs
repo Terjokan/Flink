@@ -543,6 +543,25 @@ impl<S: Store> Messenger<S> {
         Ok((message_id, out))
     }
 
+    /// Offers a file (its manifest: name, size, key, blob id, holders) to a contact.
+    pub async fn send_file(
+        &mut self,
+        contact_id: &[u8; 32],
+        manifest: pb::FileManifest,
+        now: u64,
+    ) -> Result<([u8; 16], Vec<OutgoingEnvelope>), ChatError> {
+        let message_id: [u8; 16] = random_array()?;
+        let content = pb::ChatContent {
+            message_id: message_id.to_vec(),
+            sent_at: now,
+            body: Some(pb::chat_content::Body::File(manifest)),
+            group_id: Vec::new(),
+        };
+        let mut out = self.send_content(contact_id, &content, now).await?;
+        out.extend(self.copy_to_own_devices(contact_id, &content, now).await?);
+        Ok((message_id, out))
+    }
+
     /// Sends any content to all current devices of an accepted contact that we have a session
     /// and a mailbox for. Devices still waiting for a session are listed by
     /// [`Self::devices_needing_session`].

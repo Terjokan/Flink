@@ -4,7 +4,7 @@ use futures::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use libp2p::StreamProtocol;
 use libp2p::request_response::Codec;
 
-use flink_types::limits::{MAX_FRAME, MAX_MAILBOX_RESPONSE};
+use flink_types::limits::{MAX_CHUNK_CIPHERTEXT, MAX_FRAME, MAX_MAILBOX_RESPONSE};
 
 /// Kind of a Flink RPC frame, carried as the first byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -14,6 +14,7 @@ pub enum RpcKind {
     Mailbox = 3,
     Registry = 4,
     Manifest = 5,
+    Blob = 6,
 }
 
 impl RpcKind {
@@ -24,6 +25,7 @@ impl RpcKind {
             3 => Some(Self::Mailbox),
             4 => Some(Self::Registry),
             5 => Some(Self::Manifest),
+            6 => Some(Self::Blob),
             _ => None,
         }
     }
@@ -32,6 +34,7 @@ impl RpcKind {
         match self {
             Self::Handshake => 512,
             Self::Direct | Self::Mailbox | Self::Registry | Self::Manifest => MAX_FRAME + 1024,
+            Self::Blob => MAX_CHUNK_CIPHERTEXT + 1024,
         }
     }
 
@@ -41,6 +44,7 @@ impl RpcKind {
             Self::Mailbox => MAX_MAILBOX_RESPONSE,
             Self::Direct => 64,
             Self::Registry | Self::Manifest => 1024 * 1024,
+            Self::Blob => MAX_CHUNK_CIPHERTEXT + 128 * 1024,
         }
     }
 }

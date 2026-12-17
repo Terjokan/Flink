@@ -1,15 +1,15 @@
 use crate::limits::{
     DEVICE_ID_LEN, ED25519_PUBLIC_LEN, ED25519_SIGNATURE_LEN, HASH_LEN, KYBER_1024_CIPHERTEXT_LEN,
     KYBER_1024_PUBLIC_LEN, MASTER_SET_SIZE, MAX_ACCOUNT_DEVICES, MAX_ARTIFACTS, MAX_AUDIT_ROOTS,
-    MAX_BOOTSTRAP_NODES, MAX_CHAT_CONTENT, MAX_CHUNKS, MAX_DELETE_IDS, MAX_DISPLAY_NAME,
-    MAX_FETCH_ENVELOPES, MAX_FILE_NAME, MAX_FRAME, MAX_GROUP_DEVICES, MAX_GROUP_MEMBERS,
-    MAX_GROUP_TITLE, MAX_HOLDERS, MAX_INVITE, MAX_MAILBOX_RESPONSE, MAX_MANIFEST,
-    MAX_MASTER_SIGNATURES, MAX_MASTER_SIGNED, MAX_MIME, MAX_MIRRORS, MAX_NONCE, MAX_POW_NONCE,
-    MAX_PROOF, MAX_RECEIPT_IDS, MAX_REGISTRY_VALUE, MAX_RELAY_HOSTS, MAX_SDP, MAX_SEALED,
-    MAX_SHORT_STRING, MAX_SIGNAL_MESSAGE, MAX_SIGNED_BODY, MAX_SIGNED_OBJECT, MAX_TEXT,
-    MAX_TOKEN_UPDATES, MAX_TURN_SERVERS, MAX_URL_LEN, MAX_URLS, MAX_WITNESSES,
-    ML_DSA_65_PUBLIC_LEN, ML_DSA_65_SIGNATURE_LEN, NAME_MAX, SIGNAL_IDENTITY_KEY_LEN,
-    X25519_PUBLIC_LEN,
+    MAX_BOOTSTRAP_NODES, MAX_CHAT_CONTENT, MAX_CHUNK_CIPHERTEXT, MAX_CHUNKS, MAX_DELETE_IDS,
+    MAX_DISPLAY_NAME, MAX_FETCH_ENVELOPES, MAX_FILE_NAME, MAX_FILE_SIZE, MAX_FRAME,
+    MAX_GROUP_DEVICES, MAX_GROUP_MEMBERS, MAX_GROUP_TITLE, MAX_HOLDERS, MAX_INVITE,
+    MAX_MAILBOX_RESPONSE, MAX_MANIFEST, MAX_MASTER_SIGNATURES, MAX_MASTER_SIGNED, MAX_MIME,
+    MAX_MIRRORS, MAX_NONCE, MAX_POW_NONCE, MAX_PROOF, MAX_RECEIPT_IDS, MAX_REGISTRY_VALUE,
+    MAX_RELAY_HOSTS, MAX_SDP, MAX_SEALED, MAX_SHORT_STRING, MAX_SIGNAL_MESSAGE, MAX_SIGNED_BODY,
+    MAX_SIGNED_OBJECT, MAX_TEXT, MAX_TOKEN_UPDATES, MAX_TURN_SERVERS, MAX_URL_LEN, MAX_URLS,
+    MAX_WITNESSES, ML_DSA_65_PUBLIC_LEN, ML_DSA_65_SIGNATURE_LEN, NAME_MAX,
+    SIGNAL_IDENTITY_KEY_LEN, X25519_PUBLIC_LEN,
 };
 use crate::pb::call_signal::Kind;
 use crate::pb::chat_content::Body;
@@ -675,6 +675,46 @@ impl Validate for pb::ContactRecord {
     fn validate(&self) -> Result<(), WireError> {
         check_hybrid_key(required("account_key", self.account_key.as_ref())?)?;
         max_len("devices", self.devices.len(), 16)
+    }
+}
+
+impl Validate for pb::BlobCreate {
+    const MAX_ENCODED: usize = MAX_CHUNKS * (HASH_LEN + 4) + 256;
+    fn validate(&self) -> Result<(), WireError> {
+        exact("blob_id", &self.blob_id, HASH_LEN)?;
+        hashes("chunk_hashes", &self.chunk_hashes, MAX_CHUNKS)?;
+        if self.chunk_hashes.is_empty() || self.size > MAX_FILE_SIZE {
+            return Err(WireError::Limit("blob size"));
+        }
+        max_len("pow_nonce", self.pow_nonce.len(), MAX_POW_NONCE)
+    }
+}
+
+impl Validate for pb::BlobRequest {
+    const MAX_ENCODED: usize = MAX_CHUNK_CIPHERTEXT + 1024;
+    fn validate(&self) -> Result<(), WireError> {
+        use pb::blob_request::Request;
+        match required("request", self.request.as_ref())? {
+            Request::Create(c) => c.validate(),
+            Request::Put(p) => {
+                exact("blob_id", &p.blob_id, HASH_LEN)?;
+                max_len("data", p.data.len(), MAX_CHUNK_CIPHERTEXT)
+            }
+            Request::Get(g) => exact("blob_id", &g.blob_id, HASH_LEN),
+            Request::Index(id) => exact("blob_id", id, HASH_LEN),
+        }
+    }
+}
+
+impl Validate for pb::BlobResponse {
+    const MAX_ENCODED: usize = MAX_CHUNK_CIPHERTEXT + MAX_CHUNKS * (HASH_LEN + 4) + 1024;
+    fn validate(&self) -> Result<(), WireError> {
+        max_len("data", self.data.len(), MAX_CHUNK_CIPHERTEXT)?;
+        hashes("chunk_hashes", &self.chunk_hashes, MAX_CHUNKS)?;
+        if self.size > MAX_FILE_SIZE {
+            return Err(WireError::Limit("blob size"));
+        }
+        Ok(())
     }
 }
 

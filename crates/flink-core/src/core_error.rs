@@ -11,6 +11,14 @@ pub enum CoreError {
     NotDelivered,
     #[error("contact keys not found")]
     PrekeysNotFound,
+    #[error("file transfer: {0}")]
+    File(String),
+}
+
+impl From<flink_mailbox::MailboxError> for CoreError {
+    fn from(e: flink_mailbox::MailboxError) -> Self {
+        Self::File(e.to_string())
+    }
 }
 
 impl From<flink_net::NetError> for CoreError {

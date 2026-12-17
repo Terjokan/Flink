@@ -10,10 +10,12 @@
 
 mod core_error;
 mod flink_client;
+mod flink_client_files;
 mod registry_gossip;
 
 pub use core_error::CoreError;
-pub use flink_client::{FlinkClient, now_unix, presence_key};
+pub use flink_client::{FlinkClient, SharedBlobs, now_unix, presence_key};
+pub use flink_client_files::{BLOB_TTL_HOURS, DEFAULT_BLOB_RELAYS, SavedFile};
 pub use registry_gossip::{check_peer_roots, publish_seen_root, root_gossip_key};
 
 /// Thread stack size for every thread that runs core futures: hybrid ML-DSA keys and libsignal

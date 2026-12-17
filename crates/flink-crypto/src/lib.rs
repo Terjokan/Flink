@@ -8,6 +8,7 @@ mod context;
 mod crypto_error;
 mod device_identity;
 mod device_link;
+mod file_cipher;
 mod frame_cipher;
 mod hashes;
 mod hybrid_signing_key;
@@ -29,6 +30,10 @@ pub use context::Context;
 pub use crypto_error::CryptoError;
 pub use device_identity::{DeviceIdentity, sign_device_certificate};
 pub use device_link::{DeviceLinkInitiator, DeviceLinkSecrets, answer_device_link};
+pub use file_cipher::{
+    FILE_CHUNK_OVERHEAD, FILE_CHUNK_SIZE, FileCipher, blob_id, chunk_count, chunk_hash,
+    create_file_key,
+};
 pub use frame_cipher::{FRAME_KEY_ROTATION_SECS, FrameCipher};
 pub use hashes::{account_id, blake3_hash, ct_eq, sha3_256, sha256};
 pub use hybrid_signing_key::HybridSigningKey;

@@ -5,6 +5,7 @@
 mod chat_error;
 mod chat_event;
 mod display_text;
+mod file_name;
 mod invite_link;
 mod messenger;
 mod messenger_contacts;
@@ -17,6 +18,7 @@ mod signal_store;
 pub use chat_error::ChatError;
 pub use chat_event::ChatEvent;
 pub use display_text::{sanitize_display_name, strip_unsafe_chars};
+pub use file_name::{MAX_SAVED_NAME_CHARS, is_risky_file_type, sanitize_file_name};
 pub use invite_link::{decode_invite_link, encode_invite_link};
 pub use messenger::{Messenger, prekey_record_key};
 pub use messenger_devices::LinkingDevice;
