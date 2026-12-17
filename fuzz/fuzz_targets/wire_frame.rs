@@ -1,0 +1,14 @@
+// Envelope frames, envelopes inside frames and libp2p protocol ids.
+#![no_main]
+use flink_types::{decode_limited, pb, try_parse_protocol_id, unpad_frame};
+use libfuzzer_sys::fuzz_target;
+
+fuzz_target!(|data: &[u8]| {
+    if let Ok(inner) = unpad_frame(data) {
+        let _ = decode_limited::<pb::Envelope>(inner);
+    }
+    let _ = decode_limited::<pb::Envelope>(data);
+    if let Ok(s) = std::str::from_utf8(data) {
+        let _ = try_parse_protocol_id(s);
+    }
+});

@@ -1,0 +1,58 @@
+//! Size and count limits for every wire field. Decoding refuses anything larger.
+
+pub const ED25519_PUBLIC_LEN: usize = 32;
+pub const ED25519_SIGNATURE_LEN: usize = 64;
+pub const ML_DSA_65_PUBLIC_LEN: usize = 1952;
+pub const ML_DSA_65_SIGNATURE_LEN: usize = 3309;
+pub const HASH_LEN: usize = 32;
+pub const DEVICE_ID_LEN: usize = 16;
+/// libsignal identity key: 1 type byte + 32 bytes.
+pub const SIGNAL_IDENTITY_KEY_LEN: usize = 33;
+/// libsignal Kyber1024 public key: 1 type byte + 1568 bytes.
+pub const KYBER_1024_PUBLIC_LEN: usize = 1569;
+
+pub const MAX_FRAME: usize = 65_536;
+pub const MAX_SIGNED_BODY: usize = 60 * 1024;
+pub const MAX_SIGNED_OBJECT: usize = MAX_SIGNED_BODY + 4 * 1024;
+pub const MAX_SEALED: usize = MAX_FRAME;
+pub const MAX_SIGNAL_MESSAGE: usize = 60 * 1024;
+pub const MAX_DISPLAY_NAME: usize = 64;
+pub const MAX_INVITE: usize = 2900;
+pub const MAX_POW_NONCE: usize = 16;
+pub const MAX_NONCE: usize = 32;
+
+pub const MAX_FETCH_ENVELOPES: u32 = 64;
+pub const MAX_DELETE_IDS: usize = 256;
+pub const MAX_TOKEN_UPDATES: usize = 256;
+pub const MAX_MAILBOX_RESPONSE: usize = 64 * MAX_FRAME + 4096;
+
+pub const MAX_MANIFEST: usize = 256 * 1024;
+pub const MAX_MASTER_SIGNED: usize = MAX_MANIFEST + 16 * 1024 * 3;
+pub const MAX_ARTIFACTS: usize = 32;
+pub const MAX_URLS: usize = 8;
+pub const MAX_URL_LEN: usize = 2048;
+pub const MAX_SHORT_STRING: usize = 256;
+pub const MAX_BOOTSTRAP_NODES: usize = 64;
+pub const MAX_WITNESSES: usize = 16;
+pub const MAX_TURN_SERVERS: usize = 16;
+pub const MAX_MIRRORS: usize = 16;
+pub const MAX_RELAY_HOSTS: usize = 64;
+pub const MASTER_SET_SIZE: usize = 9;
+pub const MAX_MASTER_SIGNATURES: usize = 9;
+
+pub const NAME_MIN: usize = 3;
+pub const NAME_MAX: usize = 32;
+pub const MAX_PROOF: usize = 512 * 1024;
+pub const MAX_REGISTRY_VALUE: usize = 4096;
+pub const MAX_AUDIT_ROOTS: usize = 1024;
+
+pub const MAX_TEXT: usize = 16 * 1024;
+pub const MAX_FILE_NAME: usize = 255;
+pub const MAX_MIME: usize = 128;
+pub const MAX_CHUNKS: usize = 2048;
+pub const MAX_HOLDERS: usize = 16;
+pub const MAX_GROUP_MEMBERS: usize = 256;
+pub const MAX_GROUP_TITLE: usize = 128;
+pub const MAX_SDP: usize = 16 * 1024;
+pub const MAX_RECEIPT_IDS: usize = 256;
+pub const MAX_CHAT_CONTENT: usize = 60 * 1024;

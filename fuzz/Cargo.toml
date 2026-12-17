@@ -1,0 +1,62 @@
+# Fuzz harness, separate workspace (needs nightly; never shipped).
+[package]
+name = "flink-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "AGPL-3.0-only"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+members = ["."]
+
+[dependencies]
+libfuzzer-sys = "=0.4.13"
+flink-types = { path = "../crates/flink-types" }
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "wire_frame"
+path = "fuzz_targets/wire_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wire_identity"
+path = "fuzz_targets/wire_identity.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wire_mailbox"
+path = "fuzz_targets/wire_mailbox.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wire_release"
+path = "fuzz_targets/wire_release.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wire_registry"
+path = "fuzz_targets/wire_registry.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wire_chat"
+path = "fuzz_targets/wire_chat.rs"
+test = false
+doc = false
+bench = false

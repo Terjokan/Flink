@@ -63,6 +63,26 @@ flink-chat = { path = "crates/flink-chat" }
 flink-update = { path = "crates/flink-update" }
 flink-core = { path = "crates/flink-core" }
 
+# Cryptography (spec section 3). libsignal is taken from Signal's repository at a pinned tag
+# (the crates.io crate of the same name is unrelated, see docs/OPEN_QUESTIONS.md OQ-003).
+libsignal-protocol = { git = "https://github.com/signalapp/libsignal", tag = "v0.109.3" }
+libcrux-ml-dsa = { version = "=0.0.13" }
+ed25519-dalek = { version = "=3.0.0", features = ["zeroize"] }
+hkdf = "=0.13.0"
+sha2 = "=0.11.3"
+sha3 = "=0.12.0"
+blake3 = { version = "=1.8.9", default-features = false, features = ["std"] }
+chacha20poly1305 = "=0.11.0"
+aes-gcm = "=0.11.1"
+argon2 = { version = "=0.6.0", features = ["zeroize"] }
+zeroize = { version = "=1.9.2", features = ["zeroize_derive"] }
+subtle = "=2.6.1"
+getrandom = "=0.3.4"
+rand_core = { version = "=0.9.5", features = ["os_rng"] }
+rand = { version = "=0.9.5", default-features = false, features = ["std", "os_rng"] }
+data-encoding = "=2.11.1"
+futures-executor = "=0.3.34"
+
 # Wire format
 prost = { version = "=0.14.6", default-features = false, features = ["std", "derive"] }
 prost-build = "=0.14.6"

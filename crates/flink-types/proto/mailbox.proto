@@ -1,0 +1,73 @@
+syntax = "proto3";
+package flink.v1;
+
+import "identity.proto";
+
+message MailboxCreate {
+  bytes mailbox_id = 1;
+  // Hybrid key of the owner; fetch, delete and token updates must be signed with it.
+  HybridPublicKey owner_key = 2;
+  uint32 quota_bytes = 3;
+  bytes pow_nonce = 4;
+  bool contact_request = 5;
+}
+
+// Signed with the mailbox owner key (context flink/v1/mailbox-auth).
+message MailboxAuth {
+  bytes mailbox_id = 1;
+  // Peer id of the holder this request is for: no replay at another holder.
+  bytes holder_peer_id = 2;
+  // Unix seconds; holders refuse requests older than 5 minutes.
+  uint64 issued_at = 3;
+  bytes nonce = 4;
+  oneof action {
+    MailboxFetch fetch = 5;
+    MailboxDelete delete = 6;
+    MailboxTokens tokens = 7;
+  }
+}
+
+message MailboxFetch {
+  uint32 max_envelopes = 1;
+}
+
+message MailboxDelete {
+  // BLAKE3 ids of the delivered envelopes.
+  repeated bytes envelope_ids = 1;
+}
+
+message MailboxTokens {
+  // BLAKE3 hashes of send tokens.
+  repeated bytes add = 1;
+  repeated bytes remove = 2;
+}
+
+message StorageProbe {
+  bytes mailbox_id = 1;
+  bytes envelope_id = 2;
+  bytes challenge = 3;
+}
+
+message StorageProbeReply {
+  // BLAKE3 keyed with the challenge over the stored envelope.
+  bytes proof = 1;
+  uint32 availability_level = 2;
+}
+
+message MailboxRequest {
+  oneof request {
+    MailboxCreate create = 1;
+    // A padded envelope frame.
+    bytes put = 2;
+    SignedObject auth = 3;
+    StorageProbe probe = 4;
+    // Replication between holders: padded envelope frame plus its expiry.
+    bytes replicate = 5;
+  }
+}
+
+message MailboxResponse {
+  uint32 status = 1;
+  repeated bytes envelopes = 2;
+  StorageProbeReply probe = 3;
+}

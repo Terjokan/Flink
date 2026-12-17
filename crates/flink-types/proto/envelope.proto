@@ -1,0 +1,30 @@
+syntax = "proto3";
+package flink.v1;
+
+import "identity.proto";
+
+// What relays and peers see. The sender identity is inside `sealed`.
+message Envelope {
+  uint32 protocol_version = 1;
+  bytes mailbox_id = 2;
+  // Hours since the Unix epoch, rounded up: relays never see finer timestamps.
+  uint64 expires_hour = 3;
+  // Bearer send token (32 bytes) the recipient gave the sender.
+  bytes send_token = 4;
+  // Sealed-sender ciphertext.
+  bytes sealed = 5;
+  // Optional proof of work, only for contact-request mailboxes.
+  bytes pow_nonce = 6;
+}
+
+// Inside the sealed layer, after decryption by the recipient device.
+message SealedContent {
+  // SignedObject(DeviceCertificate) of the sending device.
+  SignedObject sender_device = 1;
+  // libsignal CiphertextMessageType.
+  uint32 message_type = 2;
+  // Serialised libsignal message.
+  bytes signal_message = 3;
+  // Group id when the message uses sender keys, else empty.
+  bytes group_id = 4;
+}

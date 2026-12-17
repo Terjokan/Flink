@@ -1,0 +1,97 @@
+// Identity, signatures and signed structures. Package flink.v1.
+// Rules: proto3, no map fields (canonical encoding), no recursion. Limits live in limits.rs.
+syntax = "proto3";
+package flink.v1;
+
+// Ed25519 (32 bytes) and ML-DSA-65 (1952 bytes) public keys. Both are always present.
+message HybridPublicKey {
+  bytes ed25519 = 1;
+  bytes ml_dsa_65 = 2;
+}
+
+// Ed25519 (64 bytes) and ML-DSA-65 (3309 bytes) signatures. Both must verify.
+message HybridSignature {
+  bytes ed25519 = 1;
+  bytes ml_dsa_65 = 2;
+}
+
+// The bytes that are signed: canonical encoding of this message.
+// context is the flink/v1/<purpose> string from the domain-separation table.
+message SignedPayload {
+  string context = 1;
+  uint32 type_tag = 2;
+  uint32 protocol_version = 3;
+  uint64 not_after = 4;
+  uint64 epoch = 5;
+  bytes body = 6;
+}
+
+// A signed structure on the wire. body is parsed only after the signature verified.
+message SignedObject {
+  uint32 type_tag = 1;
+  uint32 protocol_version = 2;
+  uint64 not_after = 3;
+  uint64 epoch = 4;
+  bytes body = 5;
+  HybridSignature signature = 6;
+}
+
+// Signed by the account key: binds a device to an account.
+message DeviceCertificate {
+  HybridPublicKey account_key = 1;
+  bytes device_id = 2;
+  // libsignal IdentityKey serialisation of the device.
+  bytes device_identity_key = 3;
+  uint32 registration_id = 4;
+  uint64 issued_at = 5;
+  // Hybrid key of the device, used for device-level signatures (mailbox, handshake).
+  HybridPublicKey device_key = 6;
+}
+
+// Signed by the account key: a device is no longer valid.
+message DeviceRevocation {
+  bytes device_id = 1;
+  uint64 revoked_at = 2;
+}
+
+// QR code / invite link payload.
+message Invite {
+  uint32 protocol_version = 1;
+  HybridPublicKey account_key = 2;
+  // Field 3 is reserved: device certificates do not fit into a QR code; they are fetched
+  // through prekey_bundle_ref instead.
+  reserved 3;
+  // Contact-request mailbox of the inviter (32 bytes).
+  bytes contact_mailbox_id = 4;
+  // DHT key under which the inviter's signed prekey bundles are published (32 bytes).
+  bytes prekey_bundle_ref = 5;
+  // Plain display name, sanitised on display.
+  string display_name = 6;
+  // One-time send token for the inviter's contact-request mailbox (32 bytes).
+  bytes send_token = 7;
+}
+
+// What a device publishes: its certificate (signed by the account key) and its prekeys
+// (signed by the device key). Verified in that order before anything inside is parsed.
+message PublishedPrekeys {
+  // SignedObject(DeviceCertificate)
+  SignedObject device = 1;
+  // SignedObject(PrekeyBundle)
+  SignedObject bundle = 2;
+}
+
+// A device's prekeys. libsignal additionally checks its own XEdDSA signatures on the signed
+// and Kyber prekeys. The identity key comes from the device certificate, not from here.
+message PrekeyBundle {
+  reserved 1;
+  uint32 signal_device_id = 2;
+  uint32 prekey_id = 3;
+  bytes prekey = 4;
+  uint32 signed_prekey_id = 5;
+  bytes signed_prekey = 6;
+  bytes signed_prekey_signature = 7;
+  uint32 kyber_prekey_id = 8;
+  bytes kyber_prekey = 9;
+  bytes kyber_prekey_signature = 10;
+  uint64 published_at = 11;
+}

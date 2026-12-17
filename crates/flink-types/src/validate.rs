@@ -1,0 +1,447 @@
+use crate::limits::{
+    DEVICE_ID_LEN, ED25519_PUBLIC_LEN, KYBER_1024_PUBLIC_LEN, ED25519_SIGNATURE_LEN, HASH_LEN, MASTER_SET_SIZE,
+    MAX_ARTIFACTS, MAX_AUDIT_ROOTS, MAX_BOOTSTRAP_NODES, MAX_CHAT_CONTENT, MAX_CHUNKS,
+    MAX_DELETE_IDS, MAX_DISPLAY_NAME, MAX_FETCH_ENVELOPES, MAX_FILE_NAME, MAX_FRAME,
+    MAX_GROUP_MEMBERS, MAX_GROUP_TITLE, MAX_HOLDERS, MAX_INVITE, MAX_MAILBOX_RESPONSE,
+    MAX_MANIFEST, MAX_MASTER_SIGNATURES, MAX_MASTER_SIGNED, MAX_MIME, MAX_MIRRORS, MAX_NONCE,
+    MAX_POW_NONCE, MAX_PROOF, MAX_RECEIPT_IDS, MAX_REGISTRY_VALUE, MAX_RELAY_HOSTS, MAX_SDP,
+    MAX_SEALED, MAX_SHORT_STRING, MAX_SIGNAL_MESSAGE, MAX_SIGNED_BODY, MAX_SIGNED_OBJECT, MAX_TEXT,
+    MAX_TOKEN_UPDATES, MAX_TURN_SERVERS, MAX_URL_LEN, MAX_URLS, MAX_WITNESSES,
+    ML_DSA_65_PUBLIC_LEN, ML_DSA_65_SIGNATURE_LEN, NAME_MAX, SIGNAL_IDENTITY_KEY_LEN,
+};
+use crate::pb::call_signal::Kind;
+use crate::pb::chat_content::Body;
+use crate::{WireError, pb};
+
+/// Checks field sizes and counts after decoding. Implemented for every type that is decoded
+/// from untrusted input on its own.
+pub trait Validate {
+    /// Largest accepted encoded size.
+    const MAX_ENCODED: usize;
+    fn validate(&self) -> Result<(), WireError>;
+}
+
+fn exact(field: &'static str, v: &[u8], len: usize) -> Result<(), WireError> {
+    if v.len() == len {
+        Ok(())
+    } else {
+        Err(WireError::Limit(field))
+    }
+}
+
+fn exact_or_empty(field: &'static str, v: &[u8], len: usize) -> Result<(), WireError> {
+    if v.is_empty() || v.len() == len {
+        Ok(())
+    } else {
+        Err(WireError::Limit(field))
+    }
+}
+
+fn max_len(field: &'static str, len: usize, max: usize) -> Result<(), WireError> {
+    if len <= max {
+        Ok(())
+    } else {
+        Err(WireError::Limit(field))
+    }
+}
+
+fn required<'a, T>(field: &'static str, v: Option<&'a T>) -> Result<&'a T, WireError> {
+    v.ok_or(WireError::Limit(field))
+}
+
+fn hashes(field: &'static str, v: &[Vec<u8>], max: usize) -> Result<(), WireError> {
+    max_len(field, v.len(), max)?;
+    v.iter().try_for_each(|h| exact(field, h, HASH_LEN))
+}
+
+fn strings(
+    field: &'static str,
+    v: &[String],
+    max_count: usize,
+    max: usize,
+) -> Result<(), WireError> {
+    max_len(field, v.len(), max_count)?;
+    v.iter().try_for_each(|s| max_len(field, s.len(), max))
+}
+
+pub(crate) fn check_hybrid_key(k: &pb::HybridPublicKey) -> Result<(), WireError> {
+    exact("ed25519 key", &k.ed25519, ED25519_PUBLIC_LEN)?;
+    exact("ml-dsa key", &k.ml_dsa_65, ML_DSA_65_PUBLIC_LEN)
+}
+
+pub(crate) fn check_hybrid_sig(s: &pb::HybridSignature) -> Result<(), WireError> {
+    exact("ed25519 signature", &s.ed25519, ED25519_SIGNATURE_LEN)?;
+    exact("ml-dsa signature", &s.ml_dsa_65, ML_DSA_65_SIGNATURE_LEN)
+}
+
+impl Validate for pb::HybridPublicKey {
+    const MAX_ENCODED: usize = ED25519_PUBLIC_LEN + ML_DSA_65_PUBLIC_LEN + 16;
+    fn validate(&self) -> Result<(), WireError> {
+        check_hybrid_key(self)
+    }
+}
+
+impl Validate for pb::SignedPayload {
+    const MAX_ENCODED: usize = MAX_SIGNED_OBJECT;
+    fn validate(&self) -> Result<(), WireError> {
+        max_len("context", self.context.len(), 64)?;
+        max_len("body", self.body.len(), MAX_SIGNED_BODY)
+    }
+}
+
+impl Validate for pb::SignedObject {
+    const MAX_ENCODED: usize = MAX_SIGNED_OBJECT;
+    fn validate(&self) -> Result<(), WireError> {
+        max_len("body", self.body.len(), MAX_SIGNED_BODY)?;
+        check_hybrid_sig(required("signature", self.signature.as_ref())?)
+    }
+}
+
+impl Validate for pb::DeviceCertificate {
+    const MAX_ENCODED: usize = 2 * (ED25519_PUBLIC_LEN + ML_DSA_65_PUBLIC_LEN) + 256;
+    fn validate(&self) -> Result<(), WireError> {
+        check_hybrid_key(required("account_key", self.account_key.as_ref())?)?;
+        check_hybrid_key(required("device_key", self.device_key.as_ref())?)?;
+        exact("device_id", &self.device_id, DEVICE_ID_LEN)?;
+        exact(
+            "device_identity_key",
+            &self.device_identity_key,
+            SIGNAL_IDENTITY_KEY_LEN,
+        )
+    }
+}
+
+impl Validate for pb::PublishedPrekeys {
+    const MAX_ENCODED: usize = 2 * MAX_SIGNED_OBJECT;
+    fn validate(&self) -> Result<(), WireError> {
+        required("device", self.device.as_ref())?.validate()?;
+        required("bundle", self.bundle.as_ref())?.validate()
+    }
+}
+
+impl Validate for pb::PrekeyBundle {
+    const MAX_ENCODED: usize = MAX_SIGNED_BODY;
+    fn validate(&self) -> Result<(), WireError> {
+        exact_or_empty("prekey", &self.prekey, SIGNAL_IDENTITY_KEY_LEN)?;
+        exact("signed_prekey", &self.signed_prekey, SIGNAL_IDENTITY_KEY_LEN)?;
+        exact("signed_prekey_signature", &self.signed_prekey_signature, ED25519_SIGNATURE_LEN)?;
+        exact("kyber_prekey", &self.kyber_prekey, KYBER_1024_PUBLIC_LEN)?;
+        exact("kyber_prekey_signature", &self.kyber_prekey_signature, ED25519_SIGNATURE_LEN)?;
+        if self.signal_device_id == 0 || self.signal_device_id > 127 {
+            return Err(WireError::Limit("signal_device_id"));
+        }
+        Ok(())
+    }
+}
+
+impl Validate for pb::DeviceRevocation {
+    const MAX_ENCODED: usize = 64;
+    fn validate(&self) -> Result<(), WireError> {
+        exact("device_id", &self.device_id, DEVICE_ID_LEN)
+    }
+}
+
+impl Validate for pb::Invite {
+    const MAX_ENCODED: usize = MAX_INVITE;
+    fn validate(&self) -> Result<(), WireError> {
+        check_hybrid_key(required("account_key", self.account_key.as_ref())?)?;
+        exact("contact_mailbox_id", &self.contact_mailbox_id, HASH_LEN)?;
+        exact("prekey_bundle_ref", &self.prekey_bundle_ref, HASH_LEN)?;
+        exact("send_token", &self.send_token, HASH_LEN)?;
+        max_len("display_name", self.display_name.len(), MAX_DISPLAY_NAME)
+    }
+}
+
+impl Validate for pb::Envelope {
+    const MAX_ENCODED: usize = MAX_FRAME;
+    fn validate(&self) -> Result<(), WireError> {
+        exact("mailbox_id", &self.mailbox_id, HASH_LEN)?;
+        exact("send_token", &self.send_token, HASH_LEN)?;
+        max_len("sealed", self.sealed.len(), MAX_SEALED)?;
+        max_len("pow_nonce", self.pow_nonce.len(), MAX_POW_NONCE)
+    }
+}
+
+impl Validate for pb::SealedContent {
+    const MAX_ENCODED: usize = MAX_FRAME;
+    fn validate(&self) -> Result<(), WireError> {
+        required("sender_device", self.sender_device.as_ref())?.validate()?;
+        max_len(
+            "signal_message",
+            self.signal_message.len(),
+            MAX_SIGNAL_MESSAGE,
+        )?;
+        exact_or_empty("group_id", &self.group_id, HASH_LEN)
+    }
+}
+
+impl Validate for pb::MailboxAuth {
+    const MAX_ENCODED: usize = MAX_SIGNED_BODY;
+    fn validate(&self) -> Result<(), WireError> {
+        exact("mailbox_id", &self.mailbox_id, HASH_LEN)?;
+        max_len("holder_peer_id", self.holder_peer_id.len(), 64)?;
+        max_len("nonce", self.nonce.len(), MAX_NONCE)?;
+        match required("action", self.action.as_ref())? {
+            pb::mailbox_auth::Action::Fetch(f) => {
+                if f.max_envelopes > MAX_FETCH_ENVELOPES {
+                    return Err(WireError::Limit("max_envelopes"));
+                }
+                Ok(())
+            }
+            pb::mailbox_auth::Action::Delete(d) => {
+                hashes("envelope_ids", &d.envelope_ids, MAX_DELETE_IDS)
+            }
+            pb::mailbox_auth::Action::Tokens(t) => {
+                hashes("add", &t.add, MAX_TOKEN_UPDATES)?;
+                hashes("remove", &t.remove, MAX_TOKEN_UPDATES)
+            }
+        }
+    }
+}
+
+impl Validate for pb::MailboxRequest {
+    const MAX_ENCODED: usize = MAX_FRAME + 1024;
+    fn validate(&self) -> Result<(), WireError> {
+        match required("request", self.request.as_ref())? {
+            pb::mailbox_request::Request::Create(c) => {
+                exact("mailbox_id", &c.mailbox_id, HASH_LEN)?;
+                check_hybrid_key(required("owner_key", c.owner_key.as_ref())?)?;
+                max_len("pow_nonce", c.pow_nonce.len(), MAX_POW_NONCE)
+            }
+            pb::mailbox_request::Request::Put(frame)
+            | pb::mailbox_request::Request::Replicate(frame) => {
+                max_len("frame", frame.len(), MAX_FRAME)
+            }
+            pb::mailbox_request::Request::Auth(s) => s.validate(),
+            pb::mailbox_request::Request::Probe(p) => {
+                exact("mailbox_id", &p.mailbox_id, HASH_LEN)?;
+                exact("envelope_id", &p.envelope_id, HASH_LEN)?;
+                exact("challenge", &p.challenge, HASH_LEN)
+            }
+        }
+    }
+}
+
+impl Validate for pb::MailboxResponse {
+    const MAX_ENCODED: usize = MAX_MAILBOX_RESPONSE;
+    fn validate(&self) -> Result<(), WireError> {
+        max_len(
+            "envelopes",
+            self.envelopes.len(),
+            MAX_FETCH_ENVELOPES as usize,
+        )?;
+        self.envelopes
+            .iter()
+            .try_for_each(|e| max_len("envelope", e.len(), MAX_FRAME))?;
+        if let Some(p) = &self.probe {
+            exact("proof", &p.proof, HASH_LEN)?;
+            if p.availability_level > 3 {
+                return Err(WireError::Limit("availability_level"));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn check_master_set(s: &pb::MasterSet) -> Result<(), WireError> {
+    exact_count("master keys", s.keys.len(), MASTER_SET_SIZE)?;
+    s.keys.iter().try_for_each(check_hybrid_key)
+}
+
+fn exact_count(field: &'static str, n: usize, want: usize) -> Result<(), WireError> {
+    if n == want {
+        Ok(())
+    } else {
+        Err(WireError::Limit(field))
+    }
+}
+
+impl Validate for pb::Manifest {
+    const MAX_ENCODED: usize = MAX_MANIFEST;
+    fn validate(&self) -> Result<(), WireError> {
+        max_len("app_version", self.app_version.len(), 64)?;
+        max_len("artifacts", self.artifacts.len(), MAX_ARTIFACTS)?;
+        for a in &self.artifacts {
+            max_len("platform", a.platform.len(), 64)?;
+            strings("urls", &a.urls, MAX_URLS, MAX_URL_LEN)?;
+            exact("sha256", &a.sha256, HASH_LEN)?;
+            exact("blake3", &a.blake3, HASH_LEN)?;
+        }
+        max_len(
+            "bootstrap_nodes",
+            self.bootstrap_nodes.len(),
+            MAX_BOOTSTRAP_NODES,
+        )?;
+        for b in &self.bootstrap_nodes {
+            max_len("multiaddr", b.multiaddr.len(), MAX_SHORT_STRING)?;
+            max_len("peer_id", b.peer_id.len(), 128)?;
+        }
+        if let Some(k) = &self.registry_key {
+            check_hybrid_key(k)?;
+        }
+        max_len("witness_keys", self.witness_keys.len(), MAX_WITNESSES)?;
+        self.witness_keys.iter().try_for_each(check_hybrid_key)?;
+        max_len("turn_servers", self.turn_servers.len(), MAX_TURN_SERVERS)?;
+        for t in &self.turn_servers {
+            max_len("turn url", t.url.len(), MAX_SHORT_STRING)?;
+            max_len("turn peer", t.credential_peer_id.len(), 128)?;
+        }
+        if let Some(s) = &self.next_master_set {
+            check_master_set(s)?;
+        }
+        strings("mirrors", &self.mirrors, MAX_MIRRORS, MAX_URL_LEN)?;
+        strings(
+            "relay_hosts",
+            &self.relay_hosts,
+            MAX_RELAY_HOSTS,
+            MAX_SHORT_STRING,
+        )
+    }
+}
+
+impl Validate for pb::MasterRotation {
+    const MAX_ENCODED: usize =
+        MASTER_SET_SIZE * (ED25519_PUBLIC_LEN + ML_DSA_65_PUBLIC_LEN + 16) + 64;
+    fn validate(&self) -> Result<(), WireError> {
+        check_master_set(required("next", self.next.as_ref())?)
+    }
+}
+
+impl Validate for pb::MasterSigned {
+    const MAX_ENCODED: usize = MAX_MASTER_SIGNED;
+    fn validate(&self) -> Result<(), WireError> {
+        max_len("body", self.body.len(), MAX_MANIFEST)?;
+        max_len("signatures", self.signatures.len(), MAX_MASTER_SIGNATURES)?;
+        for s in &self.signatures {
+            check_hybrid_sig(required("signature", s.signature.as_ref())?)?;
+        }
+        Ok(())
+    }
+}
+
+impl Validate for pb::NameClaim {
+    const MAX_ENCODED: usize = ED25519_PUBLIC_LEN + ML_DSA_65_PUBLIC_LEN + 128;
+    fn validate(&self) -> Result<(), WireError> {
+        max_len("name", self.name.len(), NAME_MAX)?;
+        check_hybrid_key(required("account_key", self.account_key.as_ref())?)?;
+        max_len("pow_nonce", self.pow_nonce.len(), MAX_POW_NONCE)
+    }
+}
+
+fn check_signed_root(r: &pb::SignedEpochRoot) -> Result<(), WireError> {
+    let root = required("root", r.root.as_ref())?;
+    exact("root_hash", &root.root_hash, HASH_LEN)?;
+    check_hybrid_sig(required(
+        "registry_signature",
+        r.registry_signature.as_ref(),
+    )?)?;
+    max_len("witnesses", r.witnesses.len(), MAX_WITNESSES)?;
+    for w in &r.witnesses {
+        check_hybrid_sig(required("witness signature", w.signature.as_ref())?)?;
+    }
+    Ok(())
+}
+
+impl Validate for pb::EpochRoot {
+    const MAX_ENCODED: usize = 64;
+    fn validate(&self) -> Result<(), WireError> {
+        exact("root_hash", &self.root_hash, HASH_LEN)
+    }
+}
+
+impl Validate for pb::SignedEpochRoot {
+    const MAX_ENCODED: usize =
+        (MAX_WITNESSES + 1) * (ED25519_SIGNATURE_LEN + ML_DSA_65_SIGNATURE_LEN + 16) + 128;
+    fn validate(&self) -> Result<(), WireError> {
+        check_signed_root(self)
+    }
+}
+
+impl Validate for pb::LookupRequest {
+    const MAX_ENCODED: usize = 64;
+    fn validate(&self) -> Result<(), WireError> {
+        max_len("name", self.name.len(), NAME_MAX)
+    }
+}
+
+impl Validate for pb::LookupResponse {
+    const MAX_ENCODED: usize = MAX_PROOF + 64 * 1024;
+    fn validate(&self) -> Result<(), WireError> {
+        check_signed_root(required("root", self.root.as_ref())?)?;
+        max_len("lookup_proof", self.lookup_proof.len(), MAX_PROOF)?;
+        max_len("value", self.value.len(), MAX_REGISTRY_VALUE)
+    }
+}
+
+impl Validate for pb::AuditRequest {
+    const MAX_ENCODED: usize = 32;
+    fn validate(&self) -> Result<(), WireError> {
+        if self.to_epoch < self.from_epoch {
+            return Err(WireError::Limit("epoch range"));
+        }
+        Ok(())
+    }
+}
+
+impl Validate for pb::AuditResponse {
+    const MAX_ENCODED: usize = MAX_PROOF + MAX_AUDIT_ROOTS * 4096;
+    fn validate(&self) -> Result<(), WireError> {
+        max_len("roots", self.roots.len(), MAX_AUDIT_ROOTS)?;
+        self.roots.iter().try_for_each(check_signed_root)?;
+        max_len("append_only_proof", self.append_only_proof.len(), MAX_PROOF)
+    }
+}
+
+impl Validate for pb::GroupState {
+    const MAX_ENCODED: usize = MAX_SIGNED_BODY;
+    fn validate(&self) -> Result<(), WireError> {
+        exact("group_id", &self.group_id, HASH_LEN)?;
+        max_len("title", self.title.len(), MAX_GROUP_TITLE)?;
+        max_len("members", self.members.len(), MAX_GROUP_MEMBERS)?;
+        self.members
+            .iter()
+            .try_for_each(|m| exact("account_id", &m.account_id, HASH_LEN))?;
+        exact_or_empty("previous_state_hash", &self.previous_state_hash, HASH_LEN)
+    }
+}
+
+impl Validate for pb::ChatContent {
+    const MAX_ENCODED: usize = MAX_CHAT_CONTENT;
+    fn validate(&self) -> Result<(), WireError> {
+        exact("message_id", &self.message_id, 16)?;
+        exact_or_empty("group_id", &self.group_id, HASH_LEN)?;
+        match required("body", self.body.as_ref())? {
+            Body::Text(t) => max_len("text", t.body.len(), MAX_TEXT),
+            Body::File(f) => {
+                max_len("file name", f.name.len(), MAX_FILE_NAME)?;
+                max_len("mime", f.mime.len(), MAX_MIME)?;
+                exact("file key", &f.key, HASH_LEN)?;
+                hashes("chunk_hashes", &f.chunk_hashes, MAX_CHUNKS)?;
+                strings("holders", &f.holders, MAX_HOLDERS, 128)?;
+                exact("blob_id", &f.blob_id, HASH_LEN)
+            }
+            Body::GroupUpdate(g) => required("state", g.state.as_ref())?.validate(),
+            Body::SenderKeyDistribution(d) => max_len("sender key", d.len(), 4096),
+            Body::Call(c) => {
+                exact("call_id", &c.call_id, 16)?;
+                match required("call kind", c.kind.as_ref())? {
+                    Kind::OfferSdp(s) | Kind::AnswerSdp(s) => max_len("sdp", s.len(), MAX_SDP),
+                    Kind::IceCandidate(s) => max_len("ice", s.len(), 1024),
+                    Kind::Hangup(_) => Ok(()),
+                }
+            }
+            Body::MailboxUpdate(m) => {
+                exact("mailbox_secret", &m.mailbox_secret, HASH_LEN)?;
+                exact("send_token", &m.send_token, HASH_LEN)?;
+                strings("holder_hints", &m.holder_hints, MAX_HOLDERS, 128)
+            }
+            Body::Receipt(r) => {
+                max_len("receipt ids", r.message_ids.len(), MAX_RECEIPT_IDS)?;
+                r.message_ids
+                    .iter()
+                    .try_for_each(|id| exact("receipt id", id, 16))
+            }
+            Body::ContactAccept(a) => required("invite", a.invite.as_ref())?.validate(),
+        }
+    }
+}

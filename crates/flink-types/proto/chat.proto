@@ -1,0 +1,86 @@
+syntax = "proto3";
+package flink.v1;
+
+import "identity.proto";
+
+
+// Plaintext of an end-to-end encrypted message.
+message ChatContent {
+  bytes message_id = 1;
+  uint64 sent_at = 2;
+  oneof body {
+    Text text = 3;
+    FileManifest file = 4;
+    GroupUpdate group_update = 5;
+    bytes sender_key_distribution = 6;
+    CallSignal call = 7;
+    MailboxUpdate mailbox_update = 8;
+    Receipt receipt = 9;
+    ContactAccept contact_accept = 10;
+  }
+  bytes group_id = 11;
+}
+
+message Text {
+  string body = 1;
+}
+
+message FileManifest {
+  string name = 1;
+  uint64 size = 2;
+  string mime = 3;
+  // 32-byte file key. Never leaves the encrypted channel.
+  bytes key = 4;
+  uint32 chunk_size = 5;
+  repeated bytes chunk_hashes = 6;
+  // Peer ids that hold the blob.
+  repeated string holders = 7;
+  bytes blob_id = 8;
+}
+
+// One entry of a group's admin-signed state log (inside a SignedObject).
+message GroupState {
+  bytes group_id = 1;
+  uint64 epoch = 2;
+  string title = 3;
+  repeated GroupMember members = 4;
+  bytes previous_state_hash = 5;
+}
+
+message GroupMember {
+  // BLAKE3 of the canonical HybridPublicKey of the member's account (account id).
+  bytes account_id = 1;
+  bool admin = 2;
+}
+
+message GroupUpdate {
+  // SignedObject(GroupState), signed by an admin account key.
+  SignedObject state = 1;
+}
+
+message CallSignal {
+  bytes call_id = 1;
+  oneof kind {
+    string offer_sdp = 2;
+    string answer_sdp = 3;
+    string ice_candidate = 4;
+    bool hangup = 5;
+  }
+  uint32 key_generation = 6;
+  bool relay_only = 7;
+}
+
+message MailboxUpdate {
+  bytes mailbox_secret = 1;
+  bytes send_token = 2;
+  repeated string holder_hints = 3;
+  uint64 valid_until = 4;
+}
+
+message Receipt {
+  repeated bytes message_ids = 1;
+}
+
+message ContactAccept {
+  Invite invite = 1;
+}
