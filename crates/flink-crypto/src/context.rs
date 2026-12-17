@@ -47,11 +47,13 @@ pub enum Context {
     DeviceList,
     ChunkHash,
     BlobPow,
+    MasterEd25519Seed,
+    MasterMlDsaSeed,
 }
 
 impl Context {
     /// Every context, for the uniqueness test.
-    pub const ALL: [Context; 45] = [
+    pub const ALL: [Context; 47] = [
         Self::AccountEd25519Seed,
         Self::AccountMlDsaSeed,
         Self::DeviceEd25519Seed,
@@ -97,6 +99,8 @@ impl Context {
         Self::DeviceList,
         Self::ChunkHash,
         Self::BlobPow,
+        Self::MasterEd25519Seed,
+        Self::MasterMlDsaSeed,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -146,6 +150,8 @@ impl Context {
             Self::DeviceList => "flink/v1/device-list",
             Self::ChunkHash => "flink/v1/chunk-hash",
             Self::BlobPow => "flink/v1/blob-pow",
+            Self::MasterEd25519Seed => "flink/v1/master-ed25519-seed",
+            Self::MasterMlDsaSeed => "flink/v1/master-ml-dsa-65-seed",
         }
     }
 

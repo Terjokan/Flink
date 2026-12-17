@@ -23,3 +23,28 @@ for k in $test_keys; do
     fi
 done
 echo "production master set does not contain test keys"
+
+
+# The compile-time rule (crates/flink-update/build.rs): a release build with the test set
+# pinned must fail, and the normal release build must not.
+relcheck=$(mktemp)
+if FLINK_MASTER_KEYS_FILE="$PWD/$test_set" cargo check --release --locked -q -p flink-update > "$relcheck" 2>&1; then
+    rm -f "$relcheck"
+    echo "a release build with the test master set compiled: refusing"
+    exit 1
+fi
+if ! grep -q "release build refused" "$relcheck"; then
+    cat "$relcheck"; rm -f "$relcheck"
+    echo "the release build failed for another reason"
+    exit 1
+fi
+rm -f "$relcheck"
+cargo check --release --locked -q -p flink-update || { echo "the release build with the production set failed"; exit 1; }
+echo "release build refuses the test master set"
+
+# The ceremony tool is offline: no networking crate may be in its dependency tree.
+if cargo tree --locked -p flink-ceremony -e normal --prefix none 2>/dev/null | grep -Eiq '^(libp2p|tokio|mio|hyper|reqwest|ureq|socket2|async-std|quinn|rustls) '; then
+    echo "tools/ceremony depends on networking code: refusing"
+    exit 1
+fi
+echo "ceremony tool has no networking code in its dependency tree"

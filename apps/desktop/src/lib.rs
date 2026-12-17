@@ -5,6 +5,7 @@
 mod desktop_calls;
 pub mod desktop_commands;
 pub mod desktop_session;
+mod desktop_update;
 mod os_open;
 
 pub use desktop_session::{Desktop, Host, Job};

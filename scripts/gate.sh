@@ -11,5 +11,6 @@ git worktree add --detach "$DIR" "$COMMIT" >/dev/null
 [ -d ui/node_modules ] && cp -r ui/node_modules "$DIR/ui/"
 # Build outputs persist between gates (the worktree itself is recreated each time).
 export CARGO_TARGET_DIR="${FLINK_GATE_TARGET:-$PWD/../flink-gate-target}"
+export CARGO_INCREMENTAL=0
 echo "gate for $(git rev-parse "$COMMIT")"
 cd "$DIR" && bash scripts/verify.sh

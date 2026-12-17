@@ -35,7 +35,7 @@ pub use file_cipher::{
     create_file_key,
 };
 pub use frame_cipher::{FRAME_KEY_ROTATION_SECS, FrameCipher};
-pub use hashes::{account_id, blake3_hash, ct_eq, sha3_256, sha256};
+pub use hashes::{ArtifactHasher, account_id, blake3_hash, ct_eq, sha3_256, sha256};
 pub use hybrid_signing_key::HybridSigningKey;
 pub use hybrid_verifying_key::HybridVerifyingKey;
 pub use kdf::{hkdf_sha256, hkdf_sha256_32};

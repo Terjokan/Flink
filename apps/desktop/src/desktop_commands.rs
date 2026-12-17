@@ -94,6 +94,7 @@ async fn session_call(d: &mut Host, cmd: &str, req: &Value) -> Result<Value, UiE
     }
     match cmd {
         "events" => to_value(&std::mem::take(&mut s.events)),
+        "update_status" => Ok(crate::desktop_update::status(&s.update)),
         "add_contact" => {
             let id = s
                 .client

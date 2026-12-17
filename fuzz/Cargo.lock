@@ -1252,6 +1252,7 @@ dependencies = [
  "flink-store",
  "flink-types",
  "prost",
+ "qrcode",
  "thiserror 2.0.21",
  "tracing",
  "uuid",
@@ -1296,6 +1297,7 @@ dependencies = [
  "flink-registry",
  "flink-store",
  "flink-types",
+ "flink-update",
  "futures",
  "libfuzzer-sys",
  "libp2p",
@@ -1366,6 +1368,19 @@ dependencies = [
  "prost",
  "prost-build",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "flink-update"
+version = "0.1.0"
+dependencies = [
+ "data-encoding",
+ "flink-crypto",
+ "flink-types",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]
@@ -3909,6 +3924,12 @@ checksum = "3e36c2f31e0a47f9280fb347ef5e461ffcd2c52dd520d8e216b52f93b0b0d7d6"
 dependencies = [
  "thiserror 1.0.69",
 ]
+
+[[package]]
+name = "qrcode"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ace1a365f55004297f2cf24acfd96d02966246ca423385273b58a7dc873ee14d"
 
 [[package]]
 name = "quinn"

@@ -1,5 +1,5 @@
 {
-  "comment": "Production master set. PLACEHOLDER: no ceremony has been held. Release builds refuse to compile until nine real hybrid keys from docs/KEY_HOLDER_GUIDE.md are listed here.",
+  "comment": "Production master set. PLACEHOLDER: no ceremony has been held. Until nine real hybrid keys from the ceremony (docs/KEY_HOLDER_GUIDE.md) are listed here, builds accept no manifest and updates are off (D-055). Release builds refuse any key of the test set.",
   "set_id": 0,
   "keys": []
 }

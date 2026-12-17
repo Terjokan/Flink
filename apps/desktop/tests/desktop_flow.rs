@@ -270,6 +270,12 @@ async fn scenario() {
         Some("not_allowed")
     );
 
+    // This build pins no master set (placeholder master/keys.json): updates are off, messaging works.
+    assert_eq!(
+        call(&mut alice, "update_status", json!({})).await,
+        json!({ "enabled": false })
+    );
+
     // Refusals: non-web links, unknown commands and settings, bad ids, over-long text.
     for (cmd, req) in [
         ("open_link", json!({ "url": "javascript:alert(1)" })),

@@ -4,6 +4,7 @@ package flink.v1;
 
 import "identity.proto";
 import "chat.proto";
+import "release.proto";
 
 message DeviceRecord {
   // SignedObject(DeviceCertificate), verified when stored.
@@ -91,4 +92,14 @@ message DeviceLinkBundle {
   repeated ContactRecord contacts = 4;
   // The other devices of the account, with delivery data for messages to them.
   OwnDevices own_devices = 5;
+}
+
+// What a client remembers about releases: the master set it trusts now and the newest
+// manifest it accepted (rollback protection, staleness warning).
+message UpdateStateRecord {
+  MasterSet master_set = 1;
+  uint64 highest_counter = 2;
+  uint64 newest_created_at = 3;
+  // The accepted manifest itself (canonical MasterSigned bytes), for bootstrap and relays.
+  bytes newest_signed = 4;
 }

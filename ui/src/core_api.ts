@@ -106,6 +106,14 @@ export interface TurnServer {
 
 export type Settings = Record<string, string>;
 
+export interface UpdateStatus {
+  enabled: boolean;
+  counter?: number;
+  stale?: boolean;
+  latest_version?: string | null;
+  security_critical?: boolean;
+}
+
 // One entry per command: request fields and the answer type.
 export interface Commands {
   status: [{}, Status];
@@ -141,6 +149,7 @@ export interface Commands {
   turn_servers: [{}, TurnServer[]];
   get_settings: [{}, Settings];
   set_setting: [{ key: string; value: string }, {}];
+  update_status: [{}, UpdateStatus];
 }
 
 export type CommandName = keyof Commands;

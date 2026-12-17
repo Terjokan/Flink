@@ -26,6 +26,8 @@ const KEY_FILE: &str = "flink.key";
 const RECEIVE_EVERY: Duration = Duration::from_millis(250);
 const MAILBOX_EVERY_TICKS: u32 = 8;
 const ANNOUNCE_EVERY_TICKS: u32 = 7200;
+/// The manifest is looked for again every six hours.
+const UPDATE_EVERY_TICKS: u32 = 86_400;
 /// Local blob store for files this device sends.
 const BLOB_QUOTA: u64 = 8 << 30;
 
@@ -39,6 +41,8 @@ pub struct Session {
     pub calls: HashMap<[u8; 16], CallSession>,
     /// Offers not answered yet: call id -> (caller, offer).
     pub offers: HashMap<[u8; 16], ([u8; 32], pb::CallSignal)>,
+    /// Release manifest state (M12).
+    pub update: crate::desktop_update::UpdateInfo,
 }
 
 /// Unanswered offers kept at most (a flood of offers cannot grow memory).
@@ -240,6 +244,9 @@ impl Host {
             let _ = s.client.sync_sessions(now).await;
             let _ = s.client.messenger().apply_retention(now).await;
         }
+        if n.is_multiple_of(UPDATE_EVERY_TICKS) {
+            crate::desktop_update::check(&s.client, &mut s.update).await;
+        }
     }
 
     pub fn has_account(&self) -> bool {
@@ -298,6 +305,11 @@ impl Host {
         keypair: identity::Keypair,
     ) -> Result<(), UiError> {
         let client = Box::pin(go_online(messenger, keypair, &self.data, &self.bootstrap)).await?;
+        let mut update = crate::desktop_update::UpdateInfo {
+            state: crate::desktop_update::load_state(client.messenger().store()).await,
+            ..Default::default()
+        };
+        crate::desktop_update::check(&client, &mut update).await;
         self.session = Some(Session {
             client,
             invite: None,
@@ -305,6 +317,7 @@ impl Host {
             saved: HashMap::new(),
             calls: HashMap::new(),
             offers: HashMap::new(),
+            update,
         });
         Ok(())
     }

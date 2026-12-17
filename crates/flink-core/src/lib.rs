@@ -12,11 +12,14 @@ mod core_error;
 mod flink_client;
 mod flink_client_files;
 mod registry_gossip;
+mod release_check;
 
 pub use core_error::CoreError;
 pub use flink_client::{FlinkClient, SharedBlobs, now_unix, presence_key};
 pub use flink_client_files::{BLOB_TTL_HOURS, DEFAULT_BLOB_RELAYS, SavedFile};
+pub use flink_update::MANIFEST_DHT_KEY;
 pub use registry_gossip::{check_peer_roots, publish_seen_root, root_gossip_key};
+pub use release_check::{fetch_manifest, publish_manifest};
 
 /// Thread stack size for every thread that runs core futures: hybrid ML-DSA keys and libsignal
 /// session futures need more than the 2 MiB default in debug builds (D-032).

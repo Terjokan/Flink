@@ -48,6 +48,12 @@ impl HybridSigningKey {
         Self::from_seed(seed, Context::WitnessEd25519Seed, Context::WitnessMlDsaSeed)
     }
 
+    /// Release master key (one of the nine; key ceremony, docs/KEY_HOLDER_GUIDE.md). Signs
+    /// only manifests and master-set rotations (flink-update enforces that).
+    pub fn master_from_seed(seed: &SecretBytes<32>) -> Result<Self, CryptoError> {
+        Self::from_seed(seed, Context::MasterEd25519Seed, Context::MasterMlDsaSeed)
+    }
+
     fn from_seed(
         seed: &SecretBytes<32>,
         ed_ctx: Context,

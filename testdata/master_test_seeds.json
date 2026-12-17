@@ -1,0 +1,15 @@
+{
+  "comment": "TEST master key seeds. Public in this repository on purpose: anyone can sign with them. Release builds refuse any key derived from them (crates/flink-update/build.rs, scripts/check_release_keys.sh).",
+  "set_id": 0,
+  "seeds": [
+    "a166befa53e5b1848ad1cdcfbc5e1148c9b84d57a98fcf172d5db36fd0f0078c",
+    "708605049cec86ab945263545eed8b49bde5cbaad7b86417220f757042a28820",
+    "8f0e78012753a169423fc148133c281d83ae75b68e865d8faff24cecb352fa39",
+    "ded2cbe085a0eb17bed7da3828366b52acc0607b8ee9bc449a37701cd8a784a7",
+    "dad9898e34833630a15ec7fd58db14096565f07d18f620a75527f18561ff59cd",
+    "9bfc427c25a5da305e46749c6e30ddc06087d246cf55ba43e00e4d57aadc442d",
+    "a547e056a742d81b5fa24c7c73f239b4e333a818617efe9c32af0ee028456352",
+    "4245fc544930526243211d1f8f75a4ff27584d4a9819f3a0a4415d3d53b7a54b",
+    "308ec03148d3303c1f08d91b061c1516164309e10b79d96097f7648de7f63d11"
+  ]
+}

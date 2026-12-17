@@ -1,5 +1,6 @@
 // Settings: language and big text up front; everything else behind "advanced".
 import { field, screenHeader, type App, type Screen } from "../app.js";
+import type { UpdateStatus } from "../core_api.js";
 import { h } from "../dom.js";
 import { detectLang, setLang, t, type Lang } from "../i18n.js";
 import { homeScreen } from "./home.js";
@@ -20,6 +21,19 @@ export function settingsScreen(): Screen {
   return {
     async render(app: App) {
       const s = await app.core.call("get_settings", {});
+      const updates = await app.core.call("update_status", {}).catch((): UpdateStatus => ({ enabled: false }));
+      // A quiet line, never a dialog: an old or missing manifest never blocks messaging.
+      const updateLine = h(
+        "p",
+        { attrs: { class: "hint" } },
+        !updates.enabled
+          ? t("settings.updates_off")
+          : updates.stale
+            ? t("settings.updates_stale")
+            : updates.latest_version
+              ? t("settings.updates_latest", { v: updates.latest_version })
+              : t("settings.updates_none"),
+      );
       const save = async (key: string, value: string): Promise<void> => {
         try {
           await app.core.call("set_setting", { key, value });
@@ -81,6 +95,8 @@ export function settingsScreen(): Screen {
           h("p", { attrs: { class: "hint" } }, t("settings.recovery_hint")),
           h("button", { attrs: { type: "button", class: "secondary" }, on: { click: () => void showRecovery() } }, t("action.show_recovery")),
           recovery,
+          h("h2", null, t("settings.updates")),
+          updateLine,
         ),
       );
     },

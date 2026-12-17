@@ -21,6 +21,7 @@ flink-mailbox = { path = "../crates/flink-mailbox" }
 flink-chat = { path = "../crates/flink-chat" }
 flink-store = { path = "../crates/flink-store" }
 flink-registry = { path = "../crates/flink-registry" }
+flink-update = { path = "../crates/flink-update" }
 futures = { version = "=0.3.34", features = ["executor"] }
 libp2p = { version = "=0.57.1", default-features = false, features = ["request-response"] }
 

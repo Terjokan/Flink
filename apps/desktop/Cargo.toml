@@ -29,6 +29,7 @@ flink-net = { workspace = true }
 flink-mailbox = { workspace = true }
 flink-chat = { workspace = true }
 flink-core = { workspace = true }
+flink-update = { workspace = true }
 flink-ui-bridge = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

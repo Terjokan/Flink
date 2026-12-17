@@ -98,3 +98,25 @@ relay download with the sender offline, opt-in swarm) and the M8 tests (removed 
 read, revoked device refused). The geiger step passed with the corrected unsafe-code check.
 Fuzz smoke: 12 targets x 60 s, no crash. Measured once outside the gate (debug build): 1 GiB
 encrypt and store 151 s, download, verify and decrypt 151 s on localhost.
+
+## M10 gate, commit cd6b126 (2026-12-17)
+
+```
+==== verify.sh summary ====
+PASS  cargo fmt --check
+PASS  cargo clippy -D warnings
+FAIL  cargo test
+PASS  cargo deny
+PASS  cargo audit
+PASS  cargo vet
+PASS  cargo geiger report
+PASS  fuzz smoke (60s per target)
+PASS  typescript type check
+PASS  UI CSP check
+PASS  release key set is not the test set
+```
+
+The test step failed while compiling: "No space left on device" (a parallel build in the
+working copy filled the disk; the linker died with a bus error). No test ran in this gate, so
+M10's tests are **not** gated by this run. The gate script now builds without incremental
+caches (`CARGO_INCREMENTAL=0`), and the gate is repeated on a later commit that contains M10.

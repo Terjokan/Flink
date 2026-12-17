@@ -339,6 +339,13 @@ impl Validate for pb::MasterRotation {
     }
 }
 
+impl Validate for pb::MasterSignature {
+    const MAX_ENCODED: usize = ED25519_SIGNATURE_LEN + ML_DSA_65_SIGNATURE_LEN + 32;
+    fn validate(&self) -> Result<(), WireError> {
+        check_hybrid_sig(required("signature", self.signature.as_ref())?)
+    }
+}
+
 impl Validate for pb::MasterSigned {
     const MAX_ENCODED: usize = MAX_MASTER_SIGNED;
     fn validate(&self) -> Result<(), WireError> {
@@ -764,6 +771,14 @@ impl Validate for pb::OwnDevices {
     const MAX_ENCODED: usize = 256 * 1024;
     fn validate(&self) -> Result<(), WireError> {
         max_len("devices", self.devices.len(), 16)
+    }
+}
+
+impl Validate for pb::UpdateStateRecord {
+    const MAX_ENCODED: usize = MAX_MASTER_SIGNED * 2;
+    fn validate(&self) -> Result<(), WireError> {
+        check_master_set(required("master_set", self.master_set.as_ref())?)?;
+        max_len("newest_signed", self.newest_signed.len(), MAX_MASTER_SIGNED)
     }
 }
 

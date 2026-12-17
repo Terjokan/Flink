@@ -1746,6 +1746,15 @@ dependencies = [
 [[package]]
 name = "flink-ceremony"
 version = "0.1.0"
+dependencies = [
+ "data-encoding",
+ "flink-crypto",
+ "flink-types",
+ "flink-update",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
 
 [[package]]
 name = "flink-chat"
@@ -1781,6 +1790,8 @@ dependencies = [
  "flink-registry",
  "flink-store",
  "flink-types",
+ "flink-update",
+ "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -1830,6 +1841,7 @@ dependencies = [
  "flink-store",
  "flink-types",
  "flink-ui-bridge",
+ "flink-update",
  "serde",
  "serde_json",
  "tauri",
@@ -1876,6 +1888,7 @@ dependencies = [
  "flink-net",
  "flink-registry",
  "flink-types",
+ "flink-update",
  "tokio",
  "tracing",
 ]
@@ -1946,6 +1959,16 @@ dependencies = [
 [[package]]
 name = "flink-update"
 version = "0.1.0"
+dependencies = [
+ "blake3",
+ "data-encoding",
+ "flink-crypto",
+ "flink-types",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tracing",
+]
 
 [[package]]
 name = "flink-web"

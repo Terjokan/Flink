@@ -15,6 +15,7 @@ flink-types = { workspace = true }
 flink-net = { workspace = true }
 flink-mailbox = { workspace = true }
 flink-registry = { workspace = true }
+flink-update = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 
