@@ -1,7 +1,7 @@
 use flink_types::{PROTOCOL_VERSION, TypeTag, encode_canonical, pb};
 use libsignal_protocol::{
     DeviceId, GenericSignedPreKey as _, IdentityKeyPair, KeyPair, KyberPreKeyId, KyberPreKeyRecord,
-    PreKeyId, PreKeyRecord, ProtocolStore, SignedPreKeyId, SignedPreKeyRecord, Timestamp, kem,
+    ProtocolStore, SignedPreKeyId, SignedPreKeyRecord, Timestamp, kem,
 };
 use rand::Rng as _;
 use zeroize::Zeroizing;
@@ -69,8 +69,14 @@ impl DeviceIdentity {
         peer_id: &str,
         now_unix: u64,
     ) -> Result<pb::SignedObject, CryptoError> {
-        let cert = pb::DeviceCertificate {
-            account_key: Some(account.verifying_key().to_proto().clone()),
+        sign_device_certificate(account, self.public_certificate(peer_id, now_unix))
+    }
+
+    /// This device's public keys and ids as an unsigned certificate (account key empty): what a
+    /// new device sends to the device that links it.
+    pub fn public_certificate(&self, peer_id: &str, now_unix: u64) -> pb::DeviceCertificate {
+        pb::DeviceCertificate {
+            account_key: None,
             device_id: self.device_id.to_vec(),
             device_identity_key: self.signal_identity.identity_key().serialize().to_vec(),
             registration_id: self.registration_id,
@@ -78,15 +84,7 @@ impl DeviceIdentity {
             device_key: Some(self.signing.verifying_key().to_proto().clone()),
             peer_id: peer_id.to_owned(),
             signal_device_id: u32::from(self.signal_device_id),
-        };
-        sign_object(
-            account,
-            TypeTag::DeviceCertificate,
-            PROTOCOL_VERSION,
-            encode_canonical(&cert),
-            0,
-            0,
-        )
+        }
     }
 
     /// Generates one-time, signed and Kyber prekeys, saves the private parts in `store` and
@@ -99,9 +97,11 @@ impl DeviceIdentity {
         now_unix: u64,
     ) -> Result<pb::PublishedPrekeys, CryptoError> {
         let mut rng = create_rng();
-        let (pre_id, signed_id, kyber_id) = ids;
+        // No one-time prekey: the bundle is published in the DHT and used by everyone, and a
+        // one-time prekey can serve only the first of them (D-041). PQXDH runs with the signed
+        // prekey and the Kyber last-resort prekey.
+        let (_, signed_id, kyber_id) = ids;
         let private = self.signal_identity.private_key();
-        let pre = KeyPair::generate(&mut rng);
         let signed = KeyPair::generate(&mut rng);
         let kyber = kem::KeyPair::generate(kem::KeyType::Kyber1024, &mut rng);
         let signed_pub = signed.public_key.serialize();
@@ -113,13 +113,6 @@ impl DeviceIdentity {
             .calculate_signature(&kyber_pub, &mut rng)
             .map_err(|_| CryptoError)?;
         let ts = Timestamp::from_epoch_millis(now_unix.saturating_mul(1000));
-        store
-            .save_pre_key(
-                PreKeyId::from(pre_id),
-                &PreKeyRecord::new(PreKeyId::from(pre_id), &pre),
-            )
-            .await
-            .map_err(|_| CryptoError)?;
         store
             .save_signed_pre_key(
                 SignedPreKeyId::from(signed_id),
@@ -136,8 +129,8 @@ impl DeviceIdentity {
             .map_err(|_| CryptoError)?;
         let bundle = pb::PrekeyBundle {
             signal_device_id: u32::from(self.signal_device_id),
-            prekey_id: pre_id,
-            prekey: pre.public_key.serialize().to_vec(),
+            prekey_id: 0,
+            prekey: Vec::new(),
             signed_prekey_id: signed_id,
             signed_prekey: signed_pub.to_vec(),
             signed_prekey_signature: signed_sig.to_vec(),
@@ -187,4 +180,20 @@ impl DeviceIdentity {
             signal_device_id: DeviceId::try_from(*dev).map_err(|_| CryptoError)?,
         })
     }
+}
+
+/// Signs a device certificate with the account key (sets the account key in it).
+pub fn sign_device_certificate(
+    account: &HybridSigningKey,
+    mut cert: pb::DeviceCertificate,
+) -> Result<pb::SignedObject, CryptoError> {
+    cert.account_key = Some(account.verifying_key().to_proto().clone());
+    sign_object(
+        account,
+        TypeTag::DeviceCertificate,
+        PROTOCOL_VERSION,
+        encode_canonical(&cert),
+        0,
+        0,
+    )
 }

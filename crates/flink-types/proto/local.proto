@@ -11,6 +11,9 @@ message DeviceRecord {
   uint32 signal_device_id = 3;
   string peer_id = 4;
   bool revoked = 5;
+  // This device's mailbox and the token it gave us.
+  bytes mailbox_secret = 6;
+  bytes send_token = 7;
 }
 
 enum ContactState {
@@ -29,9 +32,8 @@ message ContactRecord {
   ContactState state = 3;
   bool verified = 4;
   repeated DeviceRecord devices = 5;
-  // Their mailbox (for sending to them).
-  bytes their_mailbox_secret = 6;
-  bytes their_send_token = 7;
+  // Mailboxes are per device (DeviceRecord); fields 6 and 7 were account-level mailboxes.
+  reserved 6, 7;
   repeated string their_holder_hints = 8;
   // The token we gave them for our mailbox (hash only).
   bytes our_token_hash = 9;
@@ -39,6 +41,30 @@ message ContactRecord {
   bytes their_contact_mailbox = 10;
   bytes their_invite_token = 11;
   uint64 added_at = 12;
+  // Version of the newest DeviceList seen from this contact.
+  uint64 device_list_version = 13;
+}
+
+// A group we are in: the newest verified state and the sender-key bookkeeping.
+message GroupRecord {
+  // SignedObject(GroupState) and the admin key that signed it.
+  SignedObject state = 1;
+  HybridPublicKey signer = 2;
+  // Device addresses that have our sender key for the current epoch.
+  repeated string sender_key_sent_to = 3;
+}
+
+// A device of a group member that is not a contact (certificate from the DHT).
+message PeerDeviceRecord {
+  HybridPublicKey account_key = 1;
+  DeviceRecord device = 2;
+}
+
+// Our own other devices (multi-device), and the newest list we hold.
+message OwnDevices {
+  repeated DeviceRecord devices = 1;
+  SignedObject list = 2;
+  uint64 version = 3;
 }
 
 message StoredMessage {
@@ -49,4 +75,15 @@ message StoredMessage {
   uint64 received_at = 5;
   string text = 6;
   bool delivered = 7;
+}
+
+// Existing device -> new device over the link channel (sealed with the link key).
+message DeviceLinkBundle {
+  HybridPublicKey account_key = 1;
+  // The new device's certificate, signed by the account key.
+  SignedObject certificate = 2;
+  string display_name = 3;
+  repeated ContactRecord contacts = 4;
+  // The other devices of the account, with delivery data for messages to them.
+  OwnDevices own_devices = 5;
 }

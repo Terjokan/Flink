@@ -22,6 +22,8 @@ pub(crate) fn device_record(
         signal_device_id: cert.signal_device_id,
         peer_id: cert.peer_id.clone(),
         revoked: false,
+        mailbox_secret: Vec::new(),
+        send_token: Vec::new(),
     })
 }
 
@@ -69,20 +71,19 @@ impl<S: Store> Messenger<S> {
         )
         .await
         .map_err(|_| ChatError::Crypto)?;
-        let token = self.issue_token().await?;
+        let token = self.issue_token(&their_id).await?;
         let contact = pb::ContactRecord {
             account_key: Some(account_proto.clone()),
             display_name: sanitize_display_name(&invite.display_name),
             state: pb::ContactState::Requested as i32,
             verified: false,
             devices: vec![device.clone()],
-            their_mailbox_secret: Vec::new(),
-            their_send_token: Vec::new(),
             their_holder_hints: Vec::new(),
             our_token_hash: send_token_hash(&token).to_vec(),
             their_contact_mailbox: invite.contact_mailbox_id.clone(),
             their_invite_token: invite.send_token.clone(),
             added_at: now,
+            device_list_version: 0,
         };
         self.save_contact(&contact).await?;
         let my_invite = self.create_invite().await?;
@@ -137,7 +138,7 @@ impl<S: Store> Messenger<S> {
         if c.state != pb::ContactState::Pending as i32 {
             return Err(ChatError::NotAllowed);
         }
-        let token = self.issue_token().await?;
+        let token = self.issue_token(contact_id).await?;
         c.state = pb::ContactState::Accepted as i32;
         c.our_token_hash = send_token_hash(&token).to_vec();
         self.save_contact(&c).await?;
@@ -177,7 +178,7 @@ impl<S: Store> Messenger<S> {
         })
     }
 
-    fn mailbox_update(&self, token: &[u8; 32], now: u64) -> pb::MailboxUpdate {
+    pub(crate) fn mailbox_update(&self, token: &[u8; 32], now: u64) -> pb::MailboxUpdate {
         pb::MailboxUpdate {
             mailbox_secret: self.mailbox.secret().expose_secret().to_vec(),
             send_token: token.to_vec(),

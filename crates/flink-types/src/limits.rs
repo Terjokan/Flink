@@ -58,3 +58,12 @@ pub const MAX_GROUP_TITLE: usize = 128;
 pub const MAX_SDP: usize = 16 * 1024;
 pub const MAX_RECEIPT_IDS: usize = 256;
 pub const MAX_CHAT_CONTENT: usize = 60 * 1024;
+
+/// Devices per account (each certificate is about 7.5 KiB; a device list must fit an envelope).
+pub const MAX_ACCOUNT_DEVICES: usize = 5;
+/// Devices over all members of a group (the group state must fit a 64 KiB envelope).
+pub const MAX_GROUP_DEVICES: usize = 400;
+/// libsignal serialised X25519 public key (type byte + 32).
+pub const X25519_PUBLIC_LEN: usize = 33;
+/// libsignal serialised Kyber-1024 ciphertext (type byte + 1568).
+pub const KYBER_1024_CIPHERTEXT_LEN: usize = 1569;

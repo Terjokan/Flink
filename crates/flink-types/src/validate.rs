@@ -1,13 +1,15 @@
 use crate::limits::{
-    DEVICE_ID_LEN, ED25519_PUBLIC_LEN, ED25519_SIGNATURE_LEN, HASH_LEN, KYBER_1024_PUBLIC_LEN,
-    MASTER_SET_SIZE, MAX_ARTIFACTS, MAX_AUDIT_ROOTS, MAX_BOOTSTRAP_NODES, MAX_CHAT_CONTENT,
-    MAX_CHUNKS, MAX_DELETE_IDS, MAX_DISPLAY_NAME, MAX_FETCH_ENVELOPES, MAX_FILE_NAME, MAX_FRAME,
-    MAX_GROUP_MEMBERS, MAX_GROUP_TITLE, MAX_HOLDERS, MAX_INVITE, MAX_MAILBOX_RESPONSE,
-    MAX_MANIFEST, MAX_MASTER_SIGNATURES, MAX_MASTER_SIGNED, MAX_MIME, MAX_MIRRORS, MAX_NONCE,
-    MAX_POW_NONCE, MAX_PROOF, MAX_RECEIPT_IDS, MAX_REGISTRY_VALUE, MAX_RELAY_HOSTS, MAX_SDP,
-    MAX_SEALED, MAX_SHORT_STRING, MAX_SIGNAL_MESSAGE, MAX_SIGNED_BODY, MAX_SIGNED_OBJECT, MAX_TEXT,
+    DEVICE_ID_LEN, ED25519_PUBLIC_LEN, ED25519_SIGNATURE_LEN, HASH_LEN, KYBER_1024_CIPHERTEXT_LEN,
+    KYBER_1024_PUBLIC_LEN, MASTER_SET_SIZE, MAX_ACCOUNT_DEVICES, MAX_ARTIFACTS, MAX_AUDIT_ROOTS,
+    MAX_BOOTSTRAP_NODES, MAX_CHAT_CONTENT, MAX_CHUNKS, MAX_DELETE_IDS, MAX_DISPLAY_NAME,
+    MAX_FETCH_ENVELOPES, MAX_FILE_NAME, MAX_FRAME, MAX_GROUP_DEVICES, MAX_GROUP_MEMBERS,
+    MAX_GROUP_TITLE, MAX_HOLDERS, MAX_INVITE, MAX_MAILBOX_RESPONSE, MAX_MANIFEST,
+    MAX_MASTER_SIGNATURES, MAX_MASTER_SIGNED, MAX_MIME, MAX_MIRRORS, MAX_NONCE, MAX_POW_NONCE,
+    MAX_PROOF, MAX_RECEIPT_IDS, MAX_REGISTRY_VALUE, MAX_RELAY_HOSTS, MAX_SDP, MAX_SEALED,
+    MAX_SHORT_STRING, MAX_SIGNAL_MESSAGE, MAX_SIGNED_BODY, MAX_SIGNED_OBJECT, MAX_TEXT,
     MAX_TOKEN_UPDATES, MAX_TURN_SERVERS, MAX_URL_LEN, MAX_URLS, MAX_WITNESSES,
     ML_DSA_65_PUBLIC_LEN, ML_DSA_65_SIGNATURE_LEN, NAME_MAX, SIGNAL_IDENTITY_KEY_LEN,
+    X25519_PUBLIC_LEN,
 };
 use crate::pb::call_signal::Kind;
 use crate::pb::chat_content::Body;
@@ -471,10 +473,72 @@ impl Validate for pb::GroupState {
         exact("group_id", &self.group_id, HASH_LEN)?;
         max_len("title", self.title.len(), MAX_GROUP_TITLE)?;
         max_len("members", self.members.len(), MAX_GROUP_MEMBERS)?;
-        self.members
-            .iter()
-            .try_for_each(|m| exact("account_id", &m.account_id, HASH_LEN))?;
+        let mut devices = 0usize;
+        for m in &self.members {
+            exact("account_id", &m.account_id, HASH_LEN)?;
+            max_len("member devices", m.devices.len(), MAX_ACCOUNT_DEVICES)?;
+            devices = devices.saturating_add(m.devices.len());
+            for d in &m.devices {
+                exact("device_id", &d.device_id, DEVICE_ID_LEN)?;
+                exact("certificate_ref", &d.certificate_ref, HASH_LEN)?;
+                exact("mailbox_secret", &d.mailbox_secret, HASH_LEN)?;
+            }
+        }
+        max_len("group devices", devices, MAX_GROUP_DEVICES)?;
+        exact("group_secret", &self.group_secret, HASH_LEN)?;
         exact_or_empty("previous_state_hash", &self.previous_state_hash, HASH_LEN)
+    }
+}
+
+impl Validate for pb::DeviceList {
+    const MAX_ENCODED: usize = MAX_ACCOUNT_DEVICES * MAX_SIGNED_OBJECT + 2048;
+    fn validate(&self) -> Result<(), WireError> {
+        max_len("devices", self.devices.len(), MAX_ACCOUNT_DEVICES)?;
+        self.devices.iter().try_for_each(Validate::validate)?;
+        max_len("revoked", self.revoked_device_ids.len(), 64)?;
+        self.revoked_device_ids
+            .iter()
+            .try_for_each(|d| exact("revoked device id", d, DEVICE_ID_LEN))
+    }
+}
+
+impl Validate for pb::DeviceLinkOffer {
+    const MAX_ENCODED: usize = X25519_PUBLIC_LEN + KYBER_1024_PUBLIC_LEN + 16;
+    fn validate(&self) -> Result<(), WireError> {
+        exact("x25519_public", &self.x25519_public, X25519_PUBLIC_LEN)?;
+        exact("kyber_public", &self.kyber_public, KYBER_1024_PUBLIC_LEN)
+    }
+}
+
+impl Validate for pb::DeviceLinkAnswer {
+    const MAX_ENCODED: usize = X25519_PUBLIC_LEN + KYBER_1024_CIPHERTEXT_LEN + 16;
+    fn validate(&self) -> Result<(), WireError> {
+        exact("x25519_public", &self.x25519_public, X25519_PUBLIC_LEN)?;
+        exact(
+            "kyber_ciphertext",
+            &self.kyber_ciphertext,
+            KYBER_1024_CIPHERTEXT_LEN,
+        )
+    }
+}
+
+impl Validate for pb::DeviceLinkRequest {
+    const MAX_ENCODED: usize = pb::DeviceCertificate::MAX_ENCODED + 128;
+    fn validate(&self) -> Result<(), WireError> {
+        let c = required("certificate", self.certificate.as_ref())?;
+        if c.account_key.is_some() {
+            return Err(WireError::Limit("account_key"));
+        }
+        check_hybrid_key(required("device_key", c.device_key.as_ref())?)?;
+        exact("device_id", &c.device_id, DEVICE_ID_LEN)?;
+        exact(
+            "device_identity_key",
+            &c.device_identity_key,
+            SIGNAL_IDENTITY_KEY_LEN,
+        )?;
+        max_len("peer_id", c.peer_id.len(), 128)?;
+        exact("mailbox_secret", &self.mailbox_secret, HASH_LEN)?;
+        exact("token_seed", &self.token_seed, HASH_LEN)
     }
 }
 
@@ -514,6 +578,21 @@ impl Validate for pb::ChatContent {
                     .iter()
                     .try_for_each(|id| exact("receipt id", id, 16))
             }
+            Body::DeviceList(u) => {
+                required("list", u.list.as_ref())?.validate()?;
+                max_len("delivery", u.delivery.len(), MAX_ACCOUNT_DEVICES)?;
+                for d in &u.delivery {
+                    exact("device_id", &d.device_id, DEVICE_ID_LEN)?;
+                    exact("mailbox_secret", &d.mailbox_secret, HASH_LEN)?;
+                    exact("send_token", &d.send_token, HASH_LEN)?;
+                }
+                Ok(())
+            }
+            Body::Sent(t) => {
+                exact("to_account", &t.to_account, HASH_LEN)?;
+                max_len("sent content", t.content.len(), MAX_CHAT_CONTENT / 2)
+            }
+            Body::GroupText(t) => max_len("text", t.body.len(), MAX_TEXT),
             Body::ContactAccept(a) => {
                 if let Some(m) = &a.mailbox {
                     exact("mailbox_secret", &m.mailbox_secret, HASH_LEN)?;
@@ -595,6 +674,45 @@ impl Validate for pb::ContactRecord {
     const MAX_ENCODED: usize = 512 * 1024;
     fn validate(&self) -> Result<(), WireError> {
         check_hybrid_key(required("account_key", self.account_key.as_ref())?)?;
+        max_len("devices", self.devices.len(), 16)
+    }
+}
+
+impl Validate for pb::GroupRecord {
+    const MAX_ENCODED: usize = 1024 * 1024;
+    fn validate(&self) -> Result<(), WireError> {
+        required("state", self.state.as_ref())?;
+        Ok(())
+    }
+}
+
+impl Validate for pb::PeerDeviceRecord {
+    const MAX_ENCODED: usize = 64 * 1024;
+    fn validate(&self) -> Result<(), WireError> {
+        check_hybrid_key(required("account_key", self.account_key.as_ref())?)?;
+        required("device", self.device.as_ref())?;
+        Ok(())
+    }
+}
+
+impl Validate for pb::DeviceLinkBundle {
+    const MAX_ENCODED: usize = 64 * 1024 * 1024;
+    fn validate(&self) -> Result<(), WireError> {
+        check_hybrid_key(required("account_key", self.account_key.as_ref())?)?;
+        required("certificate", self.certificate.as_ref())?.validate()?;
+        max_len("display_name", self.display_name.len(), MAX_DISPLAY_NAME)?;
+        max_len("contacts", self.contacts.len(), 10_000)?;
+        self.contacts.iter().try_for_each(Validate::validate)?;
+        if let Some(o) = &self.own_devices {
+            o.validate()?;
+        }
+        Ok(())
+    }
+}
+
+impl Validate for pb::OwnDevices {
+    const MAX_ENCODED: usize = 256 * 1024;
+    fn validate(&self) -> Result<(), WireError> {
         max_len("devices", self.devices.len(), 16)
     }
 }

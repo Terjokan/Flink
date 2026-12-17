@@ -17,8 +17,37 @@ message ChatContent {
     MailboxUpdate mailbox_update = 8;
     Receipt receipt = 9;
     ContactAccept contact_accept = 10;
+    DeviceListUpdate device_list = 12;
+    // A copy of what this account sent, for the sender's other devices.
+    SentTranscript sent = 13;
+    GroupText group_text = 14;
   }
   bytes group_id = 11;
+}
+
+// A group message body (inside a sender-key encrypted ChatContent with group_id set).
+message GroupText {
+  string body = 1;
+  uint64 epoch = 2;
+}
+
+// How a contact reaches one of our devices.
+message DeviceDelivery {
+  bytes device_id = 1;
+  bytes mailbox_secret = 2;
+  bytes send_token = 3;
+}
+
+message DeviceListUpdate {
+  // SignedObject(DeviceList) signed by the account key.
+  SignedObject list = 1;
+  repeated DeviceDelivery delivery = 2;
+}
+
+message SentTranscript {
+  bytes to_account = 1;
+  // Canonical ChatContent that was sent.
+  bytes content = 2;
 }
 
 message Text {
@@ -45,12 +74,24 @@ message GroupState {
   string title = 3;
   repeated GroupMember members = 4;
   bytes previous_state_hash = 5;
+  // New random secret each epoch: send tokens for member mailboxes are derived from it
+  // (flink/v1/group-send-token), so removed members cannot post to members' mailboxes.
+  bytes group_secret = 6;
 }
 
 message GroupMember {
   // BLAKE3 of the canonical HybridPublicKey of the member's account (account id).
   bytes account_id = 1;
   bool admin = 2;
+  repeated GroupDevice devices = 3;
+}
+
+// A member device: certificate reference (BLAKE3 of the signed certificate, fetched with the
+// device's prekeys from the DHT) and its mailbox.
+message GroupDevice {
+  bytes device_id = 1;
+  bytes certificate_ref = 2;
+  bytes mailbox_secret = 3;
 }
 
 message GroupUpdate {

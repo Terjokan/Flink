@@ -222,6 +222,26 @@ impl<S: Store> FlinkClient<S> {
         self.publish_presence(now).await
     }
 
+    /// Fetches prekeys from the DHT for every device the messenger has no session with yet (new
+    /// devices of contacts, our own devices, group members) and creates the sessions.
+    pub async fn sync_sessions(&mut self, now: u64) -> Result<usize, CoreError> {
+        let mut added = 0usize;
+        for (account, device) in self.messenger.devices_needing_session().await? {
+            let key = flink_chat::prekey_record_key(&account, &device);
+            let Ok(bytes) = self.net.get_record(key.to_vec()).await else {
+                continue;
+            };
+            let Ok(published) = decode_limited::<pb::PublishedPrekeys>(&bytes) else {
+                continue;
+            };
+            match self.messenger.add_device_session(&published, now).await {
+                Ok(()) => added = added.saturating_add(1),
+                Err(e) => tracing::debug!(event = "client.session_failed", error = %e),
+            }
+        }
+        Ok(added)
+    }
+
     /// Scanned QR code or opened invite link: fetch the prekeys, send the contact request.
     pub async fn add_contact_from_link(
         &mut self,
@@ -404,14 +424,30 @@ impl<S: Store> FlinkClient<S> {
             }
         }
         let mut events = Vec::new();
-        for frame in frames.values() {
-            // Frames that fail (replays, tampering, strangers) are deleted too: they can never
-            // become valid, and keeping them would block the quota.
-            match self.messenger.process_frame(frame, now).await {
-                Ok(ev) => events.extend(ev),
-                Err(e) => tracing::debug!(event = "client.frame_refused", error = %e),
+        let mut waiting = Vec::new();
+        // Envelopes come in any order; frames waiting for keys (a sender key in another
+        // envelope) get a second pass. Frames that fail for good (replays, tampering,
+        // strangers) are deleted too: they can never become valid and would block the quota.
+        for pass in 0..2 {
+            for (id, frame) in &frames {
+                if pass == 1 && !waiting.contains(id) {
+                    continue;
+                }
+                match self.messenger.process_frame(frame, now).await {
+                    Ok(ev) => {
+                        events.extend(ev);
+                        waiting.retain(|w| w != id);
+                    }
+                    Err(flink_chat::ChatError::NotYet) if pass == 0 => waiting.push(*id),
+                    Err(e) => {
+                        waiting.retain(|w| w != id);
+                        tracing::debug!(event = "client.frame_refused", error = %e);
+                    }
+                }
             }
         }
+        // Still waiting: stays at the holders until the keys arrive or the envelope expires.
+        frames.retain(|id, _| !waiting.contains(id));
         if frames.is_empty() {
             return Ok(events);
         }

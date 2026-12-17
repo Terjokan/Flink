@@ -1,10 +1,12 @@
 use std::time::SystemTime;
 
 use data_encoding::HEXLOWER;
-use flink_crypto::signal::{CiphertextMessage, ProtocolAddress, message_encrypt};
+use flink_crypto::signal::{
+    CiphertextMessage, DeviceId, ProtocolAddress, SessionStore as _, message_encrypt,
+};
 use flink_crypto::{
-    AccountSeed, DeviceIdentity, HybridSigningKey, SecretBytes, SenderContext, account_id,
-    create_rng, random_array, seal_message,
+    AccountSeed, Context, DeviceIdentity, HybridSigningKey, HybridVerifyingKey, SecretBytes,
+    SenderContext, account_id, blake3_hash, create_rng, hkdf_sha256_32, random_array, seal_message,
 };
 use flink_mailbox::{MailboxOwner, create_envelope_frame, send_token_hash};
 use flink_store::{Store, Table};
@@ -18,16 +20,21 @@ use crate::{ChatError, OutgoingEnvelope, SignalStore};
 /// Envelopes live 14 days at most.
 pub(crate) const TTL_HOURS: u64 = 14 * 24;
 
-/// One account on one device: identity, sessions, contacts, mailboxes. Holds all secrets;
-/// none of them ever leaves through this API except the recovery code on request.
+/// One account on one device: identity, sessions, contacts, groups, mailboxes. Holds all
+/// secrets; none of them leaves through this API except the recovery code on request.
+///
+/// The first device of an account holds the account seed and signs device certificates,
+/// device lists and group states. Linked devices never receive the account seed (D-039).
 pub struct Messenger<S: Store> {
     pub(crate) signal: SignalStore<S>,
-    pub(crate) seed: AccountSeed,
-    pub(crate) account: HybridSigningKey,
+    pub(crate) seed: Option<AccountSeed>,
+    pub(crate) account: Option<HybridSigningKey>,
+    pub(crate) account_public: HybridVerifyingKey,
     pub(crate) device: DeviceIdentity,
     pub(crate) certificate: pb::SignedObject,
     pub(crate) mailbox: MailboxOwner,
     pub(crate) contact_mailbox: MailboxOwner,
+    pub(crate) token_seed: SecretBytes<32>,
     pub(crate) display_name: String,
     pub(crate) published: pb::PublishedPrekeys,
     pub(crate) policy: VersionPolicy,
@@ -42,13 +49,71 @@ pub(crate) fn address_name(account: &[u8; 32], device_id: &[u8]) -> String {
     )
 }
 
-const K_SEED: &[u8] = b"account-seed";
-const K_DEVICE: &[u8] = b"device";
-const K_CERT: &[u8] = b"certificate";
-const K_MAILBOX: &[u8] = b"mailbox";
-const K_CONTACT_MAILBOX: &[u8] = b"contact-mailbox";
-const K_NAME: &[u8] = b"display-name";
-const K_PUBLISHED: &[u8] = b"published-prekeys";
+/// libsignal address of a device record.
+pub(crate) fn device_address(d: &pb::DeviceRecord) -> Result<ProtocolAddress, ChatError> {
+    Ok(ProtocolAddress::new(
+        d.address_name.clone(),
+        DeviceId::try_from(d.signal_device_id).map_err(|_| ChatError::Malformed)?,
+    ))
+}
+
+/// DHT key under which a device publishes its signed prekeys.
+pub fn prekey_record_key(account_id: &[u8; 32], device_id: &[u8]) -> [u8; 32] {
+    blake3_hash(
+        Context::PrekeyBundle,
+        &[account_id.as_slice(), device_id].concat(),
+    )
+}
+
+/// The send token a device with `token_seed` gives to `peer_account` (contacts and the
+/// account's own other devices). Deterministic, so the device that links a new device can hand
+/// the new device's tokens to the contacts (D-040).
+pub(crate) fn derive_token(
+    token_seed: &SecretBytes<32>,
+    peer_account: &[u8; 32],
+) -> Result<[u8; 32], ChatError> {
+    Ok(*hkdf_sha256_32(
+        token_seed.expose_secret(),
+        Context::ContactSendToken,
+        peer_account,
+    )?
+    .expose_secret())
+}
+
+pub(crate) const K_SEED: &[u8] = b"account-seed";
+pub(crate) const K_ACCOUNT: &[u8] = b"account-key";
+pub(crate) const K_DEVICE: &[u8] = b"device";
+pub(crate) const K_CERT: &[u8] = b"certificate";
+pub(crate) const K_MAILBOX: &[u8] = b"mailbox";
+pub(crate) const K_CONTACT_MAILBOX: &[u8] = b"contact-mailbox";
+pub(crate) const K_TOKEN_SEED: &[u8] = b"token-seed";
+pub(crate) const K_NAME: &[u8] = b"display-name";
+pub(crate) const K_PUBLISHED: &[u8] = b"published-prekeys";
+
+pub(crate) fn fresh_prekey_ids() -> Result<(u32, u32, u32), ChatError> {
+    let ids: [u8; 12] = random_array()?;
+    let id = |i: usize| -> u32 {
+        let b = ids
+            .get(i * 4..i * 4 + 4)
+            .and_then(|s| <[u8; 4]>::try_from(s).ok())
+            .unwrap_or([0, 0, 0, 1]);
+        (u32::from_be_bytes(b) & 0x00FF_FFFF).max(1)
+    };
+    Ok((id(0), id(1), id(2)))
+}
+
+/// What `from_parts` needs to assemble a messenger.
+pub(crate) struct MessengerParts<S: Store> {
+    pub store: S,
+    pub seed: Option<AccountSeed>,
+    pub account_public: HybridVerifyingKey,
+    pub device: DeviceIdentity,
+    pub certificate: pb::SignedObject,
+    pub mailbox: MailboxOwner,
+    pub contact_mailbox: MailboxOwner,
+    pub token_seed: SecretBytes<32>,
+    pub display_name: String,
+}
 
 impl<S: Store> Messenger<S> {
     /// New account and first device. `peer_id`: this device's libp2p node id.
@@ -62,33 +127,57 @@ impl<S: Store> Messenger<S> {
         let account = seed.account_key()?;
         let device = DeviceIdentity::create()?;
         let certificate = device.create_certificate(&account, peer_id, now)?;
-        let signal =
-            SignalStore::create(store, *device.signal_identity(), device.registration_id());
-        let ids: [u8; 12] = random_array()?;
-        let id = |i: usize| -> u32 {
-            let b = ids
-                .get(i * 4..i * 4 + 4)
-                .and_then(|s| <[u8; 4]>::try_from(s).ok())
-                .unwrap_or([0, 0, 0, 1]);
-            u32::from_be_bytes(b) & 0x00FF_FFFF
-        };
-        let published = device
-            .create_published_prekeys(
-                &mut &signal,
-                certificate.clone(),
-                (id(0), id(1), id(2)),
-                now,
-            )
-            .await?;
-        let me = Self {
-            signal,
-            seed,
-            account,
+        let parts = MessengerParts {
+            store,
+            account_public: account.verifying_key().clone(),
+            seed: Some(seed),
             device,
             certificate,
             mailbox: MailboxOwner::create()?,
             contact_mailbox: MailboxOwner::create()?,
+            token_seed: SecretBytes::new(random_array()?),
             display_name: crate::sanitize_display_name(display_name),
+        };
+        let me = Box::pin(Self::from_parts(parts, now)).await?;
+        // Device list version 1: this device only.
+        let list = me.sign_device_list(1, vec![me.certificate.clone()], Vec::new())?;
+        me.save_own_devices(&pb::OwnDevices {
+            devices: Vec::new(),
+            list: Some(list),
+            version: 1,
+        })
+        .await?;
+        Ok(me)
+    }
+
+    /// Assembles a messenger, generates and stores its prekeys and persists the identity.
+    pub(crate) async fn from_parts(p: MessengerParts<S>, now: u64) -> Result<Self, ChatError> {
+        let signal = SignalStore::create(
+            p.store,
+            *p.device.signal_identity(),
+            p.device.registration_id(),
+        );
+        let published = p
+            .device
+            .create_published_prekeys(
+                &mut &signal,
+                p.certificate.clone(),
+                fresh_prekey_ids()?,
+                now,
+            )
+            .await?;
+        let account = p.seed.as_ref().map(AccountSeed::account_key).transpose()?;
+        let me = Self {
+            signal,
+            seed: p.seed,
+            account,
+            account_public: p.account_public,
+            device: p.device,
+            certificate: p.certificate,
+            mailbox: p.mailbox,
+            contact_mailbox: p.contact_mailbox,
+            token_seed: p.token_seed,
+            display_name: p.display_name,
             published,
             policy: VersionPolicy::new(PROTOCOL_VERSION),
             contact_pow_bits: flink_mailbox::CONTACT_POW_BITS,
@@ -99,22 +188,26 @@ impl<S: Store> Messenger<S> {
 
     async fn persist_identity(&self) -> Result<(), ChatError> {
         let store = self.signal.store();
-        let mailbox = zeroize::Zeroizing::new(
-            [
-                self.mailbox.secret().expose_secret().as_slice(),
-                self.mailbox.auth_seed().expose_secret(),
-            ]
-            .concat(),
-        );
-        let contact = zeroize::Zeroizing::new(
-            [
-                self.contact_mailbox.secret().expose_secret().as_slice(),
-                self.contact_mailbox.auth_seed().expose_secret(),
-            ]
-            .concat(),
-        );
+        let pair = |o: &MailboxOwner| {
+            zeroize::Zeroizing::new(
+                [
+                    o.secret().expose_secret().as_slice(),
+                    o.auth_seed().expose_secret(),
+                ]
+                .concat(),
+            )
+        };
+        if let Some(seed) = &self.seed {
+            store
+                .put(Table::Identity, K_SEED, seed.secret().expose_secret())
+                .await?;
+        }
         store
-            .put(Table::Identity, K_SEED, self.seed.secret().expose_secret())
+            .put(
+                Table::Identity,
+                K_ACCOUNT,
+                &encode_canonical(self.account_public.to_proto()),
+            )
             .await?;
         store
             .put(Table::Identity, K_DEVICE, &self.device.to_bytes())
@@ -126,9 +219,22 @@ impl<S: Store> Messenger<S> {
                 &encode_canonical(&self.certificate),
             )
             .await?;
-        store.put(Table::Identity, K_MAILBOX, &mailbox).await?;
         store
-            .put(Table::Identity, K_CONTACT_MAILBOX, &contact)
+            .put(Table::Identity, K_MAILBOX, &pair(&self.mailbox))
+            .await?;
+        store
+            .put(
+                Table::Identity,
+                K_CONTACT_MAILBOX,
+                &pair(&self.contact_mailbox),
+            )
+            .await?;
+        store
+            .put(
+                Table::Identity,
+                K_TOKEN_SEED,
+                self.token_seed.expose_secret(),
+            )
             .await?;
         store
             .put(Table::Identity, K_NAME, self.display_name.as_bytes())
@@ -148,9 +254,16 @@ impl<S: Store> Messenger<S> {
         let get = |k: &'static [u8]| async {
             store.get(Table::Identity, k).await?.ok_or(ChatError::Store)
         };
-        let seed = AccountSeed::from_secret(
-            SecretBytes::try_from_slice(&get(K_SEED).await?).ok_or(ChatError::Store)?,
-        );
+        let seed = match store.get(Table::Identity, K_SEED).await? {
+            Some(raw) => Some(AccountSeed::from_secret(
+                SecretBytes::try_from_slice(&raw).ok_or(ChatError::Store)?,
+            )),
+            None => None,
+        };
+        let account_proto: pb::HybridPublicKey =
+            decode_limited(&get(K_ACCOUNT).await?).map_err(|_| ChatError::Store)?;
+        let account_public =
+            HybridVerifyingKey::try_from_proto(&account_proto).map_err(|_| ChatError::Store)?;
         let device = DeviceIdentity::try_from_bytes(&get(K_DEVICE).await?)?;
         let certificate: pb::SignedObject =
             decode_limited(&get(K_CERT).await?).map_err(|_| ChatError::Store)?;
@@ -163,21 +276,25 @@ impl<S: Store> Messenger<S> {
         };
         let mailbox = owner(&get(K_MAILBOX).await?)?;
         let contact_mailbox = owner(&get(K_CONTACT_MAILBOX).await?)?;
+        let token_seed =
+            SecretBytes::try_from_slice(&get(K_TOKEN_SEED).await?).ok_or(ChatError::Store)?;
         let display_name =
             String::from_utf8(get(K_NAME).await?.to_vec()).map_err(|_| ChatError::Store)?;
         let published: pb::PublishedPrekeys =
             decode_limited(&get(K_PUBLISHED).await?).map_err(|_| ChatError::Store)?;
-        let account = seed.account_key()?;
+        let account = seed.as_ref().map(AccountSeed::account_key).transpose()?;
         let signal =
             SignalStore::create(store, *device.signal_identity(), device.registration_id());
         Ok(Self {
             signal,
             seed,
             account,
+            account_public,
             device,
             certificate,
             mailbox,
             contact_mailbox,
+            token_seed,
             display_name,
             published,
             policy: VersionPolicy::new(PROTOCOL_VERSION),
@@ -186,11 +303,25 @@ impl<S: Store> Messenger<S> {
     }
 
     pub fn account_key(&self) -> &pb::HybridPublicKey {
-        self.account.verifying_key().to_proto()
+        self.account_public.to_proto()
     }
 
     pub fn account_id(&self) -> [u8; 32] {
         account_id(self.account_key())
+    }
+
+    /// This device's id (16 bytes).
+    pub fn device_id(&self) -> [u8; 16] {
+        self.device.device_id()
+    }
+
+    /// Whether this device holds the account key (the first device of the account).
+    pub fn is_primary(&self) -> bool {
+        self.account.is_some()
+    }
+
+    pub(crate) fn account_signer(&self) -> Result<&HybridSigningKey, ChatError> {
+        self.account.as_ref().ok_or(ChatError::NotAllowed)
     }
 
     pub fn display_name(&self) -> &str {
@@ -209,9 +340,9 @@ impl<S: Store> Messenger<S> {
         self.signal.store()
     }
 
-    /// The recovery code, shown once when the person asks for it.
-    pub fn recovery_code(&self) -> zeroize::Zeroizing<String> {
-        flink_crypto::encode_recovery_code(&self.seed)
+    /// The recovery code, shown once when the person asks for it. Only the first device has it.
+    pub fn recovery_code(&self) -> Option<zeroize::Zeroizing<String>> {
+        self.seed.as_ref().map(flink_crypto::encode_recovery_code)
     }
 
     /// What this device publishes in the DHT under [`Self::prekey_record_key`].
@@ -219,9 +350,9 @@ impl<S: Store> Messenger<S> {
         &self.published
     }
 
-    /// DHT key of the published prekeys: the account id.
+    /// DHT key of this device's published prekeys.
     pub fn prekey_record_key(&self) -> [u8; 32] {
-        self.account_id()
+        prekey_record_key(&self.account_id(), &self.device.device_id())
     }
 
     pub(crate) fn own_address(&self) -> ProtocolAddress {
@@ -236,7 +367,7 @@ impl<S: Store> Messenger<S> {
         let rows = self
             .signal
             .store()
-            .list(Table::Mailboxes, b"token:", 4096)
+            .list(Table::Mailboxes, b"token:", 65_536)
             .await?;
         Ok(rows
             .iter()
@@ -244,14 +375,29 @@ impl<S: Store> Messenger<S> {
             .collect())
     }
 
-    pub(crate) async fn issue_token(&mut self) -> Result<[u8; 32], ChatError> {
-        let (token, hash) = MailboxOwner::create_send_token()?;
-        let key = [b"token:".as_slice(), &hash].concat();
-        self.signal
+    /// The token we give `peer_account` for our mailbox; registered for upload to the holders.
+    pub(crate) async fn issue_token(
+        &mut self,
+        peer_account: &[u8; 32],
+    ) -> Result<[u8; 32], ChatError> {
+        let token = derive_token(&self.token_seed, peer_account)?;
+        self.register_token(&token).await?;
+        Ok(token)
+    }
+
+    pub(crate) async fn register_token(&self, token: &[u8; 32]) -> Result<(), ChatError> {
+        let key = [b"token:".as_slice(), &send_token_hash(token)].concat();
+        Ok(self
+            .signal
             .store()
             .put(Table::Mailboxes, &key, &[1])
-            .await?;
-        Ok(token)
+            .await?)
+    }
+
+    pub(crate) async fn unregister_token(&self, token: &[u8; 32]) -> Result<(), ChatError> {
+        let key = [b"token:".as_slice(), &send_token_hash(token)].concat();
+        self.signal.store().delete(Table::Mailboxes, &key).await?;
+        Ok(())
     }
 
     /// A new invite for a QR code or link. Its token marks requests that come from it.
@@ -279,6 +425,25 @@ impl<S: Store> Messenger<S> {
             .is_some())
     }
 
+    /// Whether a libsignal session with this device exists.
+    pub(crate) async fn has_session(&self, device: &pb::DeviceRecord) -> Result<bool, ChatError> {
+        let address = device_address(device)?;
+        Ok((&self.signal)
+            .load_session(&address)
+            .await
+            .map_err(|_| ChatError::Store)?
+            .is_some())
+    }
+
+    pub(crate) fn sender_context(&self, full_certificate: bool) -> SenderContext<'_> {
+        SenderContext {
+            device: &self.device,
+            account: self.account_key(),
+            certificate: &self.certificate,
+            full_certificate,
+        }
+    }
+
     /// Encrypts `content` for one device and seals it.
     pub(crate) async fn seal_for(
         &mut self,
@@ -288,9 +453,7 @@ impl<S: Store> Messenger<S> {
         now: u64,
     ) -> Result<Vec<u8>, ChatError> {
         let plaintext = encode_canonical(content);
-        let device_id = flink_crypto::signal::DeviceId::try_from(device.signal_device_id)
-            .map_err(|_| ChatError::Malformed)?;
-        let address = ProtocolAddress::new(device.address_name.clone(), device_id);
+        let address = device_address(device)?;
         let own = self.own_address();
         let msg: CiphertextMessage = message_encrypt(
             &plaintext,
@@ -303,16 +466,60 @@ impl<S: Store> Messenger<S> {
         )
         .await
         .map_err(|_| ChatError::Crypto)?;
-        let ctx = SenderContext {
-            device: &self.device,
-            account: self.account.verifying_key().to_proto(),
-            certificate: &self.certificate,
-            full_certificate,
-        };
+        let ctx = self.sender_context(full_certificate);
         Ok(seal_message(&ctx, &address, &msg, &content.group_id, &&self.signal, now).await?)
     }
 
-    /// Text message to an accepted contact: one envelope per device of the contact.
+    /// A padded envelope for a device's mailbox.
+    pub(crate) fn envelope(
+        mailbox_secret: &[u8],
+        token: &[u8],
+        peer_id: &str,
+        sealed: Vec<u8>,
+        now: u64,
+    ) -> Result<OutgoingEnvelope, ChatError> {
+        let secret = SecretBytes::try_from_slice(mailbox_secret).ok_or(ChatError::NotAllowed)?;
+        let mailbox_id = MailboxOwner::id_of(&secret);
+        let token: [u8; 32] = token.try_into().map_err(|_| ChatError::NotAllowed)?;
+        let frame = create_envelope_frame(
+            &mailbox_id,
+            &token,
+            sealed,
+            round_up_to_hour(now).saturating_add(TTL_HOURS),
+            None,
+        )
+        .ok_or(ChatError::TooLong)?;
+        let peer_id = (!peer_id.is_empty()).then(|| peer_id.to_owned());
+        Ok(OutgoingEnvelope {
+            mailbox_id,
+            frame,
+            peer_id,
+            contact_request: false,
+        })
+    }
+
+    /// Seals `content` for a device and addresses it to the device's own mailbox.
+    pub(crate) async fn deliver_to_device(
+        &mut self,
+        device: &pb::DeviceRecord,
+        content: &pb::ChatContent,
+        full_certificate: bool,
+        now: u64,
+    ) -> Result<OutgoingEnvelope, ChatError> {
+        let sealed = self
+            .seal_for(device, content, full_certificate, now)
+            .await?;
+        Self::envelope(
+            &device.mailbox_secret,
+            &device.send_token,
+            &device.peer_id,
+            sealed,
+            now,
+        )
+    }
+
+    /// Text message to an accepted contact: one envelope per device of the contact, and a copy
+    /// for each of our other devices.
     pub async fn send_text(
         &mut self,
         contact_id: &[u8; 32],
@@ -331,11 +538,14 @@ impl<S: Store> Messenger<S> {
             })),
             group_id: Vec::new(),
         };
-        let out = self.send_content(contact_id, &content, now).await?;
+        let mut out = self.send_content(contact_id, &content, now).await?;
+        out.extend(self.copy_to_own_devices(contact_id, &content, now).await?);
         Ok((message_id, out))
     }
 
-    /// Sends any content to all devices of an accepted contact, via their mailbox.
+    /// Sends any content to all current devices of an accepted contact that we have a session
+    /// and a mailbox for. Devices still waiting for a session are listed by
+    /// [`Self::devices_needing_session`].
     pub(crate) async fn send_content(
         &mut self,
         contact_id: &[u8; 32],
@@ -346,40 +556,23 @@ impl<S: Store> Messenger<S> {
             .load_contact(contact_id)
             .await?
             .ok_or(ChatError::UnknownContact)?;
-        if contact.state != pb::ContactState::Accepted as i32
-            || contact.their_mailbox_secret.len() != 32
-        {
+        if contact.state != pb::ContactState::Accepted as i32 {
             return Err(ChatError::NotAllowed);
         }
-        let secret =
-            SecretBytes::try_from_slice(&contact.their_mailbox_secret).ok_or(ChatError::Store)?;
-        let mailbox_id = MailboxOwner::id_of(&secret);
-        let token: [u8; 32] = contact
-            .their_send_token
-            .as_slice()
-            .try_into()
-            .map_err(|_| ChatError::Store)?;
+        let full = !contact_heard_from(&contact);
         let mut out = Vec::new();
-        for device in contact.devices.iter().filter(|d| !d.revoked) {
-            // They know our certificate once we have heard from them.
-            let sealed = self
-                .seal_for(device, content, !contact_heard_from(&contact), now)
-                .await?;
-            let frame = create_envelope_frame(
-                &mailbox_id,
-                &token,
-                sealed,
-                round_up_to_hour(now).saturating_add(TTL_HOURS),
-                None,
-            )
-            .ok_or(ChatError::TooLong)?;
-            let peer_id = (!device.peer_id.is_empty()).then(|| device.peer_id.clone());
-            out.push(OutgoingEnvelope {
-                mailbox_id,
-                frame,
-                peer_id,
-                contact_request: false,
-            });
+        for device in contact
+            .devices
+            .iter()
+            .filter(|d| !d.revoked && d.mailbox_secret.len() == 32)
+        {
+            if !self.has_session(device).await? {
+                continue;
+            }
+            out.push(self.deliver_to_device(device, content, full, now).await?);
+        }
+        if out.is_empty() {
+            return Err(ChatError::NotAllowed);
         }
         Ok(out)
     }
@@ -437,8 +630,9 @@ impl<S: Store> Messenger<S> {
     }
 }
 
-/// Once a contact is accepted in both directions, they have our device certificate, so later
-/// messages reference it by hash instead of carrying it (D-030).
+/// Once a contact gave us a mailbox, they have processed our contact request and know our
+/// device certificate, so later messages reference it by hash (D-030).
 pub(crate) fn contact_heard_from(c: &pb::ContactRecord) -> bool {
-    c.state == pb::ContactState::Accepted as i32 && !c.their_mailbox_secret.is_empty()
+    c.state == pb::ContactState::Accepted as i32
+        && c.devices.iter().any(|d| !d.mailbox_secret.is_empty())
 }

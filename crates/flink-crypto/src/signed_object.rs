@@ -13,6 +13,7 @@ fn context_for(tag: TypeTag) -> Context {
         TypeTag::PrekeyBundle => Context::PrekeyBundle,
         TypeTag::Handshake => Context::Handshake,
         TypeTag::WitnessEpochRoot => Context::WitnessEpochRoot,
+        TypeTag::DeviceList => Context::DeviceList,
     }
 }
 

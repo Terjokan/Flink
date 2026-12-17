@@ -17,6 +17,10 @@ pub enum ChatError {
     TooLong,
     #[error("not allowed")]
     NotAllowed,
+    /// The keys for this message have not arrived yet (sender key distributed in another
+    /// envelope). Keep the envelope and process it again later.
+    #[error("waiting for keys")]
+    NotYet,
 }
 
 impl From<flink_crypto::CryptoError> for ChatError {

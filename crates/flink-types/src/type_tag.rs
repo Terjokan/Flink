@@ -12,6 +12,7 @@ pub enum TypeTag {
     PrekeyBundle = 7,
     Handshake = 8,
     WitnessEpochRoot = 9,
+    DeviceList = 10,
 }
 
 impl TypeTag {
@@ -26,6 +27,7 @@ impl TypeTag {
             7 => Some(Self::PrekeyBundle),
             8 => Some(Self::Handshake),
             9 => Some(Self::WitnessEpochRoot),
+            10 => Some(Self::DeviceList),
             _ => None,
         }
     }

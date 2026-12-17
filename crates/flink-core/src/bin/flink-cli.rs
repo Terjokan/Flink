@@ -175,6 +175,42 @@ fn print_event(e: &ChatEvent) {
             println!("[{}] {}", hex8(account_id), strip_unsafe_chars(text, true));
         }
         ChatEvent::Delivered { message_ids, .. } => println!("delivered: {}", message_ids.len()),
+        ChatEvent::GroupMessage {
+            group_id,
+            account_id,
+            text,
+            ..
+        } => {
+            println!(
+                "[group {} | {}] {}",
+                hex8(group_id),
+                hex8(account_id),
+                strip_unsafe_chars(text, true)
+            );
+        }
+        ChatEvent::GroupUpdated {
+            group_id,
+            epoch,
+            title,
+            member,
+        } => {
+            println!(
+                "group {} '{}' now at epoch {epoch} (member: {member})",
+                hex8(group_id),
+                strip_unsafe_chars(title, false)
+            );
+        }
+        ChatEvent::SentElsewhere {
+            to_account, text, ..
+        } => println!(
+            "[you -> {}] {}",
+            hex8(to_account),
+            strip_unsafe_chars(text, true)
+        ),
+        ChatEvent::DevicesChanged { account_id } => {
+            println!("devices of {} changed", hex8(account_id));
+        }
+        ChatEvent::ThisDeviceRevoked => println!("this device was removed from the account"),
         ChatEvent::Other { .. } => {}
     }
 }

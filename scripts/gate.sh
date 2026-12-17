@@ -9,5 +9,7 @@ git worktree remove --force "$DIR" >/dev/null 2>&1 || true
 git worktree add --detach "$DIR" "$COMMIT" >/dev/null
 # ui/node_modules is not in git; reuse the locked install.
 [ -d ui/node_modules ] && cp -r ui/node_modules "$DIR/ui/"
+# Build outputs persist between gates (the worktree itself is recreated each time).
+export CARGO_TARGET_DIR="${FLINK_GATE_TARGET:-$PWD/../flink-gate-target}"
 echo "gate for $(git rev-parse "$COMMIT")"
 cd "$DIR" && bash scripts/verify.sh

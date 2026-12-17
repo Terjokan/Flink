@@ -40,11 +40,16 @@ pub enum Context {
     RegistryVrfSeed,
     WitnessEd25519Seed,
     WitnessMlDsaSeed,
+    DeviceLinkKey,
+    GroupSendToken,
+    ContactSendToken,
+    GroupDistributionId,
+    DeviceList,
 }
 
 impl Context {
     /// Every context, for the uniqueness test.
-    pub const ALL: [Context; 38] = [
+    pub const ALL: [Context; 43] = [
         Self::AccountEd25519Seed,
         Self::AccountMlDsaSeed,
         Self::DeviceEd25519Seed,
@@ -83,6 +88,11 @@ impl Context {
         Self::RegistryVrfSeed,
         Self::WitnessEd25519Seed,
         Self::WitnessMlDsaSeed,
+        Self::DeviceLinkKey,
+        Self::GroupSendToken,
+        Self::ContactSendToken,
+        Self::GroupDistributionId,
+        Self::DeviceList,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -125,6 +135,11 @@ impl Context {
             Self::RegistryVrfSeed => "flink/v1/registry-vrf-seed",
             Self::WitnessEd25519Seed => "flink/v1/witness-ed25519-seed",
             Self::WitnessMlDsaSeed => "flink/v1/witness-ml-dsa-65-seed",
+            Self::DeviceLinkKey => "flink/v1/device-link-key",
+            Self::GroupSendToken => "flink/v1/group-send-token",
+            Self::ContactSendToken => "flink/v1/contact-send-token",
+            Self::GroupDistributionId => "flink/v1/group-distribution-id",
+            Self::DeviceList => "flink/v1/device-list",
         }
     }
 

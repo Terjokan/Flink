@@ -99,3 +99,36 @@ message PrekeyBundle {
   bytes kyber_prekey_signature = 10;
   uint64 published_at = 11;
 }
+
+// The devices of an account (inside a SignedObject signed by the account key). A device not
+// in the newest list is revoked. At most 5 devices per account.
+message DeviceList {
+  // Monotonic: a list with a lower or equal version than one already seen is ignored.
+  uint64 version = 1;
+  // SignedObject(DeviceCertificate) per device, each signed by the account key.
+  repeated SignedObject devices = 2;
+  repeated bytes revoked_device_ids = 3;
+}
+
+// Device linking (spec section 4): the new device shows the offer (QR code or a short-lived
+// rendezvous), the existing device answers. Both derive a 6-digit match code from X25519 and
+// Kyber-1024 shared secrets.
+message DeviceLinkOffer {
+  bytes x25519_public = 1;
+  bytes kyber_public = 2;
+}
+
+message DeviceLinkAnswer {
+  bytes x25519_public = 1;
+  bytes kyber_ciphertext = 2;
+}
+
+// New device -> existing device, sealed with the link key after both confirmed the match code.
+message DeviceLinkRequest {
+  // Unsigned certificate (account_key empty): the device's public keys and ids.
+  DeviceCertificate certificate = 1;
+  bytes mailbox_secret = 2;
+  // The new device derives its send tokens from this seed (one per contact), so the existing
+  // device can hand the tokens to the contacts.
+  bytes token_seed = 3;
+}
