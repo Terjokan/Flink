@@ -16,3 +16,20 @@ Command: `bash scripts/verify.sh` (FLINK_FUZZ_SECONDS=60).
 All 11 steps PASS. Property tests: 33 tests in flink-types (proptest, 256-512 cases each).
 Fuzz smoke: 6 targets (wire_frame, wire_identity, wire_mailbox, wire_release, wire_registry,
 wire_chat), each 61 s, 3.2 M to 4.9 M runs each, no crash.
+
+## M2 Crypto layer and M3 Storage, 2026-12-17
+
+A first M2 run of `scripts/verify.sh` was invalidated: files were edited while it ran (clippy,
+test, deny and vet FAILED on a half-edited tree). Since then gates run on a clean worktree with
+`scripts/gate.sh <commit>`.
+
+Command: `bash scripts/gate.sh 1309a01` (commit "M2 crypto layer and M3 encrypted storage" plus
+gate.sh). All 11 steps PASS. 67 tests, including: 9 known-answer tests (Ed25519 reference
+vectors, NIST ACVP ML-DSA-65 keygen, BLAKE3 official vectors, SHA-256/SHA3-256, HKDF RFC 5869,
+ChaCha20-Poly1305 RFC 8439, XChaCha20-Poly1305 draft vectors, AES-256-GCM NIST CAVS, Argon2id
+RFC 9106); tamper tests flipping every byte of hybrid signatures, signed objects, sealed boxes,
+call frames and sealed-sender messages; zeroize tests; a two-peer libsignal conversation with
+PQXDH and SPQR, out-of-order delivery and replay rejection; storage tests: encrypted at rest (no
+plaintext and no SQLite header in any file), wrong key refused, v1 to v2 migration keeps data,
+passphrase key file. Fuzz smoke: 7 targets x 60 s, no crash.
+Not tested: OS keychain on any platform (no Secret Service, macOS or Windows here).

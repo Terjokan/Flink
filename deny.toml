@@ -19,6 +19,8 @@ allow = [
     "ISC",
     "MPL-2.0",
     "AGPL-3.0-only",
+    # Unicode data licence of the ICU4X crates behind `idna` (URLs, DNS); permissive (D-023).
+    "Unicode-3.0",
 ]
 
 [licenses.private]
@@ -45,10 +47,6 @@ allow-git = [
 # Narrow exceptions, one crate each (docs/DECISIONS.md D-013). Both licences are permissive and
 # AGPL-compatible; both crates are used at build time only.
 [[licenses.exceptions]]
-crate = "unicode-ident"
-allow = ["Unicode-3.0"]
-
-[[licenses.exceptions]]
 crate = "foldhash"
 allow = ["Zlib"]
 
@@ -57,3 +55,8 @@ allow = ["Zlib"]
 [[licenses.exceptions]]
 crate = "sqlcipher-src"
 allow = ["blessing", "WTFPL"]
+
+# Mozilla's CA list as data, used by libp2p-websocket for wss:// (D-023).
+[[licenses.exceptions]]
+crate = "webpki-roots"
+allow = ["CDLA-Permissive-2.0"]

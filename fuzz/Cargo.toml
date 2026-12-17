@@ -16,6 +16,9 @@ members = ["."]
 libfuzzer-sys = "=0.4.13"
 flink-types = { path = "../crates/flink-types" }
 flink-crypto = { path = "../crates/flink-crypto" }
+flink-net = { path = "../crates/flink-net" }
+futures = { version = "=0.3.34", features = ["executor"] }
+libp2p = { version = "=0.57.1", default-features = false, features = ["request-response"] }
 
 [profile.release]
 debug = 1
@@ -65,6 +68,13 @@ bench = false
 [[bin]]
 name = "crypto_inputs"
 path = "fuzz_targets/crypto_inputs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "net_frames"
+path = "fuzz_targets/net_frames.rs"
 test = false
 doc = false
 bench = false

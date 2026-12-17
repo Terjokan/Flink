@@ -36,6 +36,13 @@ crate owners with the project's maintainers. Versions are pinned exactly in `Car
 | proptest | =1.12.0 | MIT OR Apache-2.0 | https://github.com/proptest-rs/proptest | Centril, AltSysrq, github:proptest-rs:publish | 2026-10-10 | 2026-12-17 | property tests (approved, dev only) |
 | libfuzzer-sys | =0.4.13 | (MIT OR Apache-2.0) AND NCSA | https://github.com/rust-fuzz/libfuzzer | frewsxcv, fitzgen, nagisa, Manishearth, gedigi | 2026-06-04 | 2026-12-17 | cargo-fuzz harness (dev only) |
 | libsignal-protocol | git tag v0.109.3 (commit ed4fb2a9f2d5b531db2bc16ecf047533aad185f1) | AGPL-3.0-only | https://github.com/signalapp/libsignal | Signal Messenger LLC | 2026-12-10 | 2026-12-17 | PQXDH, Double Ratchet with SPQR, sealed sender, sender keys (approved). Not on crates.io (OQ-003). Its own git dependency `spqr` comes from github.com/signalapp/SparsePostQuantumRatchet tag v1.7.0. Requires Rust 1.98.1 (D-001). |
+| libp2p | =0.57.1 | MIT | https://github.com/libp2p/rust-libp2p | tomaka, jxs, mxinden, paritytech, libp2p maintainers | 2026-10-15 | 2026-12-17 | networking (approved). Features: autonat, dcutr, dns, ed25519, identify, kad, macros, noise, ping, quic, relay, request-response, tcp, tokio, websocket, yamux. Transitively brings rustls with ring and aws-lc-rs (QUIC/TLS transport only, defence in depth). |
+| libp2p-connection-limits | =0.7.0 | MIT | https://github.com/libp2p/rust-libp2p | jxs, mxinden, libp2p maintainers | 2026-09-11 | 2026-12-17 | connection caps (part of rust-libp2p; not a libp2p feature in 0.57) |
+| tokio | =1.54.2 | MIT | https://github.com/tokio-rs/tokio | carllerche, Darksonn, tokio-rs core | 2026-12-11 | 2026-12-17 | async runtime for libp2p (approved) |
+| futures | =0.3.34 | MIT OR Apache-2.0 | https://github.com/rust-lang/futures-rs | rust-lang-owner | 2026-08-11 | 2026-12-17 | async I/O traits for the libp2p codec |
+| async-trait | =0.1.92 | MIT OR Apache-2.0 | https://github.com/dtolnay/async-trait | dtolnay | 2026-08-08 | 2026-12-17 | libsignal store traits (async-trait) for Flink's own stores |
+| rusqlite | =0.44.0 | MIT | https://github.com/rusqlite/rusqlite | thomcc, gwenn | 2026-12-10 | 2026-12-17 | SQLCipher store (approved), feature bundled-sqlcipher-vendored-openssl (D-022) |
+| keyring | =4.2.0 | MIT OR Apache-2.0 | https://github.com/open-source-cooperative/keyring-rs | hwchen, brotskydotcom | 2026-08-29 | 2026-12-17 | OS keychain (approved); see OQ-010 |
 
 ## npm (development only)
 

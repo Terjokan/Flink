@@ -84,6 +84,13 @@ rand = { version = "=0.9.5", default-features = false, features = ["std", "os_rn
 data-encoding = "=2.11.1"
 futures-executor = "=0.3.34"
 
+# Networking
+libp2p = { version = "=0.57.1", default-features = false, features = ["autonat", "dcutr", "dns", "ed25519", "identify", "kad", "macros", "noise", "ping", "quic", "relay", "request-response", "tcp", "tokio", "websocket", "yamux"] }
+libp2p-connection-limits = "=0.7.0"
+tokio = { version = "=1.54.2", features = ["rt", "rt-multi-thread", "macros", "sync", "time"] }
+futures = "=0.3.34"
+async-trait = "=0.1.92"
+
 # Storage
 rusqlite = { version = "=0.44.0", features = ["bundled-sqlcipher-vendored-openssl"] }
 keyring = { version = "=4.2.0" }

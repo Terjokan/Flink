@@ -11,3 +11,18 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+flink-types = { workspace = true }
+flink-crypto = { workspace = true }
+libp2p = { workspace = true }
+libp2p-connection-limits = { workspace = true }
+tokio = { workspace = true }
+futures = { workspace = true }
+async-trait = { workspace = true }
+blake3 = { workspace = true }
+prost = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
+libp2p = { workspace = true }

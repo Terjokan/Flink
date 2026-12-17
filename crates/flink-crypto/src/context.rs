@@ -32,11 +32,12 @@ pub enum Context {
     EnvelopeId,
     NamePow,
     MailboxPow,
+    NodePow,
 }
 
 impl Context {
     /// Every context, for the uniqueness test.
-    pub const ALL: [Context; 30] = [
+    pub const ALL: [Context; 31] = [
         Self::AccountEd25519Seed,
         Self::AccountMlDsaSeed,
         Self::DeviceEd25519Seed,
@@ -67,6 +68,7 @@ impl Context {
         Self::EnvelopeId,
         Self::NamePow,
         Self::MailboxPow,
+        Self::NodePow,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -101,6 +103,7 @@ impl Context {
             Self::EnvelopeId => "flink/v1/envelope-id",
             Self::NamePow => "flink/v1/name-pow",
             Self::MailboxPow => "flink/v1/mailbox-pow",
+            Self::NodePow => "flink/v1/node-pow",
         }
     }
 

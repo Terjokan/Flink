@@ -4,6 +4,8 @@ pub const PROTOCOL_VERSION: u16 = 1;
 /// Protocol families that run over libp2p streams.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProtocolKind {
+    /// One request-response protocol per version; the message kind travels in the frame.
+    Rpc,
     Direct,
     Mailbox,
     Registry,
@@ -14,6 +16,7 @@ pub enum ProtocolKind {
 impl ProtocolKind {
     fn name(self) -> &'static str {
         match self {
+            Self::Rpc => "rpc",
             Self::Direct => "direct",
             Self::Mailbox => "mailbox",
             Self::Registry => "registry",
@@ -24,6 +27,7 @@ impl ProtocolKind {
 
     fn try_from_name(name: &str) -> Option<Self> {
         match name {
+            "rpc" => Some(Self::Rpc),
             "direct" => Some(Self::Direct),
             "mailbox" => Some(Self::Mailbox),
             "registry" => Some(Self::Registry),
