@@ -1,7 +1,7 @@
 use crate::limits::{
-    DEVICE_ID_LEN, ED25519_PUBLIC_LEN, KYBER_1024_PUBLIC_LEN, ED25519_SIGNATURE_LEN, HASH_LEN, MASTER_SET_SIZE,
-    MAX_ARTIFACTS, MAX_AUDIT_ROOTS, MAX_BOOTSTRAP_NODES, MAX_CHAT_CONTENT, MAX_CHUNKS,
-    MAX_DELETE_IDS, MAX_DISPLAY_NAME, MAX_FETCH_ENVELOPES, MAX_FILE_NAME, MAX_FRAME,
+    DEVICE_ID_LEN, ED25519_PUBLIC_LEN, ED25519_SIGNATURE_LEN, HASH_LEN, KYBER_1024_PUBLIC_LEN,
+    MASTER_SET_SIZE, MAX_ARTIFACTS, MAX_AUDIT_ROOTS, MAX_BOOTSTRAP_NODES, MAX_CHAT_CONTENT,
+    MAX_CHUNKS, MAX_DELETE_IDS, MAX_DISPLAY_NAME, MAX_FETCH_ENVELOPES, MAX_FILE_NAME, MAX_FRAME,
     MAX_GROUP_MEMBERS, MAX_GROUP_TITLE, MAX_HOLDERS, MAX_INVITE, MAX_MAILBOX_RESPONSE,
     MAX_MANIFEST, MAX_MASTER_SIGNATURES, MAX_MASTER_SIGNED, MAX_MIME, MAX_MIRRORS, MAX_NONCE,
     MAX_POW_NONCE, MAX_PROOF, MAX_RECEIPT_IDS, MAX_REGISTRY_VALUE, MAX_RELAY_HOSTS, MAX_SDP,
@@ -123,10 +123,22 @@ impl Validate for pb::PrekeyBundle {
     const MAX_ENCODED: usize = MAX_SIGNED_BODY;
     fn validate(&self) -> Result<(), WireError> {
         exact_or_empty("prekey", &self.prekey, SIGNAL_IDENTITY_KEY_LEN)?;
-        exact("signed_prekey", &self.signed_prekey, SIGNAL_IDENTITY_KEY_LEN)?;
-        exact("signed_prekey_signature", &self.signed_prekey_signature, ED25519_SIGNATURE_LEN)?;
+        exact(
+            "signed_prekey",
+            &self.signed_prekey,
+            SIGNAL_IDENTITY_KEY_LEN,
+        )?;
+        exact(
+            "signed_prekey_signature",
+            &self.signed_prekey_signature,
+            ED25519_SIGNATURE_LEN,
+        )?;
         exact("kyber_prekey", &self.kyber_prekey, KYBER_1024_PUBLIC_LEN)?;
-        exact("kyber_prekey_signature", &self.kyber_prekey_signature, ED25519_SIGNATURE_LEN)?;
+        exact(
+            "kyber_prekey_signature",
+            &self.kyber_prekey_signature,
+            ED25519_SIGNATURE_LEN,
+        )?;
         if self.signal_device_id == 0 || self.signal_device_id > 127 {
             return Err(WireError::Limit("signal_device_id"));
         }
@@ -166,6 +178,7 @@ impl Validate for pb::SealedContent {
     const MAX_ENCODED: usize = MAX_FRAME;
     fn validate(&self) -> Result<(), WireError> {
         required("sender_device", self.sender_device.as_ref())?.validate()?;
+        check_hybrid_key(required("sender_account", self.sender_account.as_ref())?)?;
         max_len(
             "signal_message",
             self.signal_message.len(),
@@ -443,5 +456,60 @@ impl Validate for pb::ChatContent {
             }
             Body::ContactAccept(a) => required("invite", a.invite.as_ref())?.validate(),
         }
+    }
+}
+
+fn check_versions(field: &'static str, v: &[u32]) -> Result<(), WireError> {
+    max_len(field, v.len(), 4)?;
+    v.iter().try_for_each(|x| {
+        if *x == 0 || *x > u32::from(u16::MAX) {
+            Err(WireError::Limit(field))
+        } else {
+            Ok(())
+        }
+    })
+}
+
+impl Validate for pb::HandshakeTranscript {
+    const MAX_ENCODED: usize = 512;
+    fn validate(&self) -> Result<(), WireError> {
+        max_len("context", self.context.len(), 64)?;
+        max_len("initiator_peer_id", self.initiator_peer_id.len(), 64)?;
+        max_len("responder_peer_id", self.responder_peer_id.len(), 64)?;
+        check_versions("initiator_offered", &self.initiator_offered)?;
+        check_versions("responder_offered", &self.responder_offered)
+    }
+}
+
+impl Validate for pb::HandshakeHello {
+    const MAX_ENCODED: usize = 128;
+    fn validate(&self) -> Result<(), WireError> {
+        check_versions("offered_versions", &self.offered_versions)?;
+        exact("nonce", &self.nonce, HASH_LEN)?;
+        max_len("pow_nonce", self.pow_nonce.len(), MAX_POW_NONCE)
+    }
+}
+
+impl Validate for pb::HandshakeReply {
+    const MAX_ENCODED: usize = 256;
+    fn validate(&self) -> Result<(), WireError> {
+        check_versions("offered_versions", &self.offered_versions)?;
+        exact("nonce", &self.nonce, HASH_LEN)?;
+        max_len("pow_nonce", self.pow_nonce.len(), MAX_POW_NONCE)?;
+        exact("signature", &self.signature, ED25519_SIGNATURE_LEN)
+    }
+}
+
+impl Validate for pb::DirectDelivery {
+    const MAX_ENCODED: usize = MAX_FRAME + 16;
+    fn validate(&self) -> Result<(), WireError> {
+        max_len("frame", self.frame.len(), MAX_FRAME)
+    }
+}
+
+impl Validate for pb::DirectAck {
+    const MAX_ENCODED: usize = 16;
+    fn validate(&self) -> Result<(), WireError> {
+        Ok(())
     }
 }

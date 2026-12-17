@@ -11,3 +11,17 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+flink-crypto = { workspace = true }
+zeroize = { workspace = true }
+blake3 = { workspace = true }
+data-encoding = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rusqlite = { workspace = true }
+keyring = { workspace = true }
+
+[dev-dependencies]
+futures-executor = { workspace = true }
+keyring = { workspace = true }

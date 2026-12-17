@@ -11,6 +11,31 @@ crate owners with the project's maintainers. Versions are pinned exactly in `Car
 
 | Crate | Version | Licence | Repository | Owners | Release date | Checked | Reason |
 |-------|---------|---------|------------|--------|--------------|---------|--------|
+| prost | =0.14.6 | Apache-2.0 | https://github.com/tokio-rs/prost | danburkert, github:tokio-rs:prost-core | 2026-11-12 | 2026-12-17 | protobuf wire format (approved) |
+| prost-build | =0.14.6 | Apache-2.0 | https://github.com/tokio-rs/prost | danburkert, github:tokio-rs:prost-core | 2026-11-12 | 2026-12-17 | protobuf code generation at build time (approved) |
+| libcrux-ml-dsa | =0.0.13 | Apache-2.0 | https://github.com/celabshq/libcrux | franziskuskiefer, keks, github:celabshq:crates | 2026-12-09 | 2026-12-17 | ML-DSA-65 signatures (approved; repo rename see OQ-008) |
+| ed25519-dalek | =3.0.0 | BSD-3-Clause | https://github.com/dalek-cryptography/curve25519-dalek/tree/main/ed25519-dalek | isislovecruft, github:dalek-cryptography:ed25519-maintainers | 2026-07-06 | 2026-12-17 | Ed25519 signatures (approved) |
+| hkdf | =0.13.0 | MIT OR Apache-2.0 | https://github.com/RustCrypto/KDFs/ | newpavlov, github:rustcrypto:kdfs | 2026-03-30 | 2026-12-17 | HKDF-SHA-256 (approved) |
+| sha2 | =0.11.3 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes | tarcieri, newpavlov, github:rustcrypto:hashes | 2026-11-30 | 2026-12-17 | SHA-256 (approved) |
+| sha3 | =0.12.0 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes | newpavlov, github:rustcrypto:hashes | 2026-05-15 | 2026-12-17 | SHA3-256 (approved) |
+| blake3 | =1.8.9 | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception | https://github.com/BLAKE3-team/BLAKE3 | oconnor663 | 2026-12-01 | 2026-12-17 | content addressing, ids, safety code (approved) |
+| chacha20poly1305 | =0.11.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/AEADs | newpavlov, github:rustcrypto:aeads | 2026-06-28 | 2026-12-17 | XChaCha20-Poly1305 storage AEAD, file chunks (approved) |
+| aes-gcm | =0.11.1 | Apache-2.0 OR MIT | https://github.com/RustCrypto/AEADs | tarcieri, github:rustcrypto:aeads | 2026-08-21 | 2026-12-17 | AES-256-GCM media frames (approved) |
+| argon2 | =0.6.0 | MIT OR Apache-2.0 | https://github.com/RustCrypto/password-hashes | newpavlov, github:rustcrypto:kdfs | 2026-08-27 | 2026-12-17 | Argon2id passphrase keys (approved) |
+| zeroize | =1.9.2 | Apache-2.0 OR MIT | https://github.com/RustCrypto/utils | tarcieri, github:rustcrypto:utils | 2026-11-17 | 2026-12-17 | secret hygiene (approved) |
+| subtle | =2.6.1 | BSD-3-Clause | https://github.com/dalek-cryptography/subtle | isislovecruft, github:dalek-cryptography:subtle-maintainers | 2024-06-24 | 2026-12-17 | constant-time comparison (approved; stale, OQ-002) |
+| getrandom | =0.3.4 | MIT OR Apache-2.0 | https://github.com/rust-random/getrandom | dhardy, github:rust-random:maintainers | 2025-10-14 | 2026-12-17 | OS RNG (approved; 0.3 to match libsignal, D-003) |
+| rand_core | =0.9.5 | MIT OR Apache-2.0 | https://github.com/rust-lang-nursery/rand | dhardy, github:rust-random:maintainers | 2026-01-13 | 2026-12-17 | OS RNG traits for libsignal (approved; D-003) |
+| rand | =0.9.5 | MIT OR Apache-2.0 | https://github.com/rust-random/rand | dhardy, github:rust-random:maintainers | 2026-07-11 | 2026-12-17 | rand 0.9 Rng traits libsignal requires (D-003); non-crypto range sampling |
+| data-encoding | =2.11.1 | MIT | https://github.com/ia0/data-encoding | ia0 | 2026-08-03 | 2026-12-17 | base32/hex for recovery codes and test vectors (encoding only) |
+| futures-executor | =0.3.34 | MIT OR Apache-2.0 | https://github.com/rust-lang/futures-rs | rust-lang-owner | 2026-08-11 | 2026-12-17 | runs libsignal async API in tests and the WASM core (not security relevant) |
+| thiserror | =2.0.21 | MIT OR Apache-2.0 | https://github.com/dtolnay/thiserror | dtolnay | 2026-09-23 | 2026-12-17 | error types (approved) |
+| tracing | =0.1.45 | MIT | https://github.com/tokio-rs/tracing | carllerche, hawkw, github:tokio-rs:publish-tracing | 2026-12-14 | 2026-12-17 | logging with event codes (approved) |
+| serde | =1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde | dtolnay, github:serde-rs:publish | 2026-12-08 | 2026-12-17 | local configuration and test data only (approved) |
+| serde_json | =1.0.157 | MIT OR Apache-2.0 | https://github.com/serde-rs/json | dtolnay, github:serde-rs:publish | 2026-12-07 | 2026-12-17 | local configuration, test vectors (not on the wire) |
+| proptest | =1.12.0 | MIT OR Apache-2.0 | https://github.com/proptest-rs/proptest | Centril, AltSysrq, github:proptest-rs:publish | 2026-10-10 | 2026-12-17 | property tests (approved, dev only) |
+| libfuzzer-sys | =0.4.13 | (MIT OR Apache-2.0) AND NCSA | https://github.com/rust-fuzz/libfuzzer | frewsxcv, fitzgen, nagisa, Manishearth, gedigi | 2026-06-04 | 2026-12-17 | cargo-fuzz harness (dev only) |
+| libsignal-protocol | git tag v0.109.3 (commit ed4fb2a9f2d5b531db2bc16ecf047533aad185f1) | AGPL-3.0-only | https://github.com/signalapp/libsignal | Signal Messenger LLC | 2026-12-10 | 2026-12-17 | PQXDH, Double Ratchet with SPQR, sealed sender, sender keys (approved). Not on crates.io (OQ-003). Its own git dependency `spqr` comes from github.com/signalapp/SparsePostQuantumRatchet tag v1.7.0. Requires Rust 1.98.1 (D-001). |
 
 ## npm (development only)
 

@@ -11,3 +11,28 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+flink-types = { workspace = true }
+libsignal-protocol = { workspace = true }
+libcrux-ml-dsa = { workspace = true }
+ed25519-dalek = { workspace = true }
+hkdf = { workspace = true }
+sha2 = { workspace = true }
+sha3 = { workspace = true }
+blake3 = { workspace = true }
+chacha20poly1305 = { workspace = true }
+aes-gcm = { workspace = true }
+argon2 = { workspace = true }
+zeroize = { workspace = true }
+subtle = { workspace = true }
+getrandom = { workspace = true }
+rand_core = { workspace = true }
+rand = { workspace = true }
+data-encoding = { workspace = true }
+prost = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+futures-executor = { workspace = true }
+proptest = { workspace = true }
+serde_json = { workspace = true }

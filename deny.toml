@@ -51,3 +51,9 @@ allow = ["Unicode-3.0"]
 [[licenses.exceptions]]
 crate = "foldhash"
 allow = ["Zlib"]
+
+# SQLCipher (mandated by spec section 3) ships SQLite under its public-domain "blessing" and
+# libtomcrypt sources under WTFPL. Both are permissive. Exception for this one crate (D-022).
+[[licenses.exceptions]]
+crate = "sqlcipher-src"
+allow = ["blessing", "WTFPL"]

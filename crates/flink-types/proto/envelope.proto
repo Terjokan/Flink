@@ -27,4 +27,7 @@ message SealedContent {
   bytes signal_message = 3;
   // Group id when the message uses sender keys, else empty.
   bytes group_id = 4;
+  // Account key of the sender: the device certificate is verified with it before it is parsed,
+  // then the certificate must name the same key.
+  HybridPublicKey sender_account = 5;
 }

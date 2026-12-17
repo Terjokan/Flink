@@ -15,6 +15,7 @@ members = ["."]
 [dependencies]
 libfuzzer-sys = "=0.4.13"
 flink-types = { path = "../crates/flink-types" }
+flink-crypto = { path = "../crates/flink-crypto" }
 
 [profile.release]
 debug = 1
@@ -57,6 +58,13 @@ bench = false
 [[bin]]
 name = "wire_chat"
 path = "fuzz_targets/wire_chat.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "crypto_inputs"
+path = "fuzz_targets/crypto_inputs.rs"
 test = false
 doc = false
 bench = false

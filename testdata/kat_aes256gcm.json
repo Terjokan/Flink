@@ -1,0 +1,37 @@
+{
+ "source": "NIST CAVS gcmEncryptExtIV256.rsp, as in aes-gcm 0.11.1 tests/aes256gcm.rs",
+ "vectors": [
+  {
+   "key": "92e11dcdaa866f5ce790fd24501f92509aacf4cb8b1339d50c9c1240935dd08b",
+   "nonce": "ac93a1a6145299bde902f21a",
+   "plaintext": "2d71bcfa914e4ac045b2aa60955fad24",
+   "aad": "1e0889016f67601c8ebea4943bc23ad6",
+   "ciphertext": "8995ae2e6df3dbf96fac7b7137bae67f",
+   "tag": "eca5aa77d51d4a0a14d9c51e1da474ab"
+  },
+  {
+   "key": "7da3bccaffb3464178ca7c722379836db50ce0bfb47640b9572163865332e486",
+   "nonce": "c04fd2e701c3dc62b68738b3",
+   "plaintext": "fd671cab1ee21f0df6bb610bf94f0e69",
+   "aad": "fec0311013202e4ffdc4204926ae0ddf",
+   "ciphertext": "6be61b17b7f7d494a7cdf270562f37ba",
+   "tag": "5e702a38323fe1160b780d17adad3e96"
+  },
+  {
+   "key": "a359b9584beec189527f8842dda6b6d4c6a5db2f889635715fa3bcd7967c0a71",
+   "nonce": "8616c4cde11b34a944caba32",
+   "plaintext": "33a46b7539d64c6e1bdb91ba221e3007",
+   "aad": "e1796fca20cb3d3ab0ade69b2a18891e",
+   "ciphertext": "b0d316e95f3f3390ba10d0274965c62b",
+   "tag": "aeaedcf8a012cc32ef25a62790e9334c"
+  },
+  {
+   "key": "8c83238e7b3b58278200b54940d779d0a0750673aab0bf2f5808dd15dc1a8c49",
+   "nonce": "70f8f4ebe408f61a35077956",
+   "plaintext": "6e57f8572dd5b2247410f0d4c7424186",
+   "aad": "e1cbf83924f1b8d1014b97db56c25a15",
+   "ciphertext": "4a11acb9611251df01f79f16f8201ffb",
+   "tag": "9732be4ad0569586753d90fabb06f62c"
+  }
+ ]
+}

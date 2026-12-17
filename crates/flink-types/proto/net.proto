@@ -1,0 +1,42 @@
+syntax = "proto3";
+package flink.v1;
+
+// Version handshake on /flink/<v>/handshake. The responder signs the whole transcript with its
+// libp2p identity key, so the initiator detects a man in the middle who removed versions from
+// either offer (downgrade).
+message HandshakeHello {
+  repeated uint32 offered_versions = 1;
+  bytes nonce = 2;
+  // Proof of work over the initiator's peer id (node id rule, spec section 7).
+  bytes pow_nonce = 3;
+}
+
+message HandshakeTranscript {
+  string context = 1;
+  bytes initiator_peer_id = 2;
+  bytes responder_peer_id = 3;
+  repeated uint32 initiator_offered = 4;
+  repeated uint32 responder_offered = 5;
+  uint32 chosen_version = 6;
+  bytes initiator_nonce = 7;
+  bytes responder_nonce = 8;
+}
+
+message HandshakeReply {
+  repeated uint32 offered_versions = 1;
+  uint32 chosen_version = 2;
+  bytes nonce = 3;
+  bytes pow_nonce = 4;
+  // libp2p identity signature over the canonical HandshakeTranscript.
+  bytes signature = 5;
+}
+
+// Request on /flink/<v>/direct: a sealed envelope delivered straight to an online device.
+message DirectDelivery {
+  // Padded envelope frame.
+  bytes frame = 1;
+}
+
+message DirectAck {
+  uint32 status = 1;
+}
