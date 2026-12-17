@@ -4,9 +4,9 @@ Flink, milestones M0 to M13 of the specification, worked through in order in one
 This report is short by design; the details are in docs/GATE_LOG.md (every gate, verbatim),
 docs/DECISIONS.md (D-001 to D-058) and docs/OPEN_QUESTIONS.md (OQ-001 to OQ-047).
 
-**Nothing has been pushed.** The configured GitHub remote is public, and operating rule 10
-says to keep the repository private (OQ-025). All work exists only as local commits on the
-branch `claude/vibrant-feynman-hyhdt1` in the session container.
+**Publication.** The GitHub remote is public; operating rule 10 says to keep the repository
+private, so nothing was pushed during the run (OQ-025). After the run the owner chose to push
+the branch `claude/vibrant-feynman-hyhdt1` to the public repository.
 
 **This is not release-ready.** No production master set exists (OQ-038), browser networking
 is missing (OQ-027), several flows exist in the libraries but not in the apps (OQ-040 to
@@ -54,7 +54,7 @@ worktree of the commit.
 ## 3. Open questions
 
 All 47 entries are in docs/OPEN_QUESTIONS.md. The ones that block a release:
-OQ-004/OQ-038 (no master key ceremony), OQ-025 (public remote), OQ-027 (browser networking),
+OQ-004/OQ-038 (no master key ceremony), OQ-027 (browser networking),
 OQ-036 (update download, mirrors, PWA), OQ-041 (mailbox rotation, contacts become unreachable
 after 44 days), OQ-043 (device linking in the apps), OQ-044 (registry in the apps),
 OQ-035 (TURN), OQ-015 (registry persistence), OQ-012 (invite and QR size).
