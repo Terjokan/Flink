@@ -13,7 +13,7 @@ fn account() -> &'static flink_crypto::HybridSigningKey {
 
 fuzz_target!(|data: &[u8]| {
     let Some((sel, rest)) = data.split_first() else { return };
-    match sel % 5 {
+    match sel % 6 {
         0 => { if let Ok(s) = std::str::from_utf8(rest) { let _ = decode_recovery_code(s); } }
         1 => { let _ = DeviceIdentity::try_from_bytes(rest); }
         2 => {
@@ -21,7 +21,16 @@ fuzz_target!(|data: &[u8]| {
                 let _ = verify_prekey_bundle(&p, account().verifying_key(), &VersionPolicy::new(PROTOCOL_VERSION), 1_700_000_000);
             }
         }
-        3 => { let _ = open_box(&SecretBytes::new([2; 32]), b"aad", rest); }
+        3 => {
+            // Onion packets: as they come, and filled up to the right length.
+            static S: OnceLock<flink_crypto::OnionSecret> = OnceLock::new();
+            let s = S.get_or_init(flink_crypto::OnionSecret::create);
+            let _ = s.open(rest);
+            let mut full = rest.to_vec();
+            full.resize(flink_crypto::ONION_SMALL, 0);
+            let _ = s.open(&full);
+        }
+        4 => { let _ = open_box(&SecretBytes::new([2; 32]), b"aad", rest); }
         _ => {
             let mut f = FrameCipher::create(&SecretBytes::new([3; 32]), &[0; 16], 0, 0).unwrap();
             let _ = f.decrypt(b"", rest);

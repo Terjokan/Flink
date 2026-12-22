@@ -28,6 +28,8 @@ use crate::desktop_watch::{self, WatchFile};
 use crate::os_open::{Choices, Computer, Device, Notice, NoticeKind};
 
 const NODE_KEY: &[u8] = b"desktop:node_key";
+/// The members this device enters the network through in anonymous mode.
+const ENTRIES_KEY: &[u8] = b"desktop:onion_entries";
 const DB_FILE: &str = "flink.db";
 const KEY_FILE: &str = "flink.key";
 /// Folders in the data directory that belong to the account.
@@ -72,6 +74,8 @@ pub struct Session {
     outbox_at: u32,
     outbox_wait: u32,
     asleep: bool,
+    /// Entries of the anonymous mode, as saved last.
+    entries: Vec<PeerId>,
     /// Where this device can be reached, as published last.
     reach: Reach,
     /// What the watch file and the system were told last.
@@ -86,6 +90,38 @@ pub type SavedFiles = Arc<Mutex<HashMap<([u8; 32], Vec<u8>), PathBuf>>>;
 const MAX_PENDING_OFFERS: usize = 16;
 
 impl Session {
+    pub fn is_anonymous(&self) -> bool {
+        self.client.anonymous_origin().is_some()
+    }
+
+    /// Lets the packets start at the member node inside the app, where they leave between those
+    /// of others, and remembers the entries.
+    async fn keep_anonymous(&mut self) {
+        let Some((_, entries)) = self.client.anonymous() else {
+            return;
+        };
+        let origin = self.client.anonymous_origin();
+        match self.network.member_node() {
+            Some((node, true)) => self.client.go_anonymous(Some(node), entries.clone()),
+            // Not reachable from outside at the moment, but still a good origin.
+            Some((node, false)) if origin == Some(node.peer_id()) => {}
+            _ => self.client.go_anonymous(None, entries.clone()),
+        }
+        if entries.is_empty() || entries == self.entries {
+            return;
+        }
+        let text: Vec<String> = entries.iter().map(ToString::to_string).collect();
+        let store = self.client.messenger().store();
+        let text = text.join("\n");
+        if store
+            .put(Table::Settings, ENTRIES_KEY, text.as_bytes())
+            .await
+            .is_ok()
+        {
+            self.entries = entries;
+        }
+    }
+
     /// Keeps offers until answered or hung up; forgets calls the other side ended.
     fn track_call(&mut self, e: &ChatEvent) {
         let ChatEvent::Call { account_id, signal } = e else {
@@ -250,7 +286,12 @@ async fn go_online(
         vec!["/ip4/0.0.0.0/tcp/0".parse().map_err(|_| UiError::Failed)?],
     );
     config.dht_server = false;
-    config.private = messenger.ui_setting("hide_my_ip").await? == "1";
+    let anonymous = messenger.ui_setting("anonymous").await? == "1";
+    if anonymous {
+        // Contacts know the lasting key. A new one every time cannot be matched to anybody.
+        config.keypair = identity::Keypair::generate_ed25519();
+    }
+    config.private = anonymous || messenger.ui_setting("hide_my_ip").await? == "1";
     let (handle, inbound) = flink_net::start_node(config)
         .await
         .map_err(|_| UiError::Failed)?;
@@ -280,8 +321,19 @@ async fn go_online(
     .await;
     let client = FlinkClient::new_with_blobs(messenger, handle, inbound, Some(blobs))
         .map_err(|_| UiError::Failed)?;
+    if anonymous {
+        let entries = load_entries(client.messenger().store()).await;
+        client.go_anonymous(None, entries);
+    }
     publish_now(&client, &network).await;
     Ok((client, network))
+}
+
+async fn load_entries(store: &SqlStore) -> Vec<PeerId> {
+    let saved = store.get(Table::Settings, ENTRIES_KEY).await;
+    let text = saved.ok().flatten().unwrap_or_default();
+    let text = std::str::from_utf8(&text).unwrap_or_default();
+    text.lines().filter_map(|l| l.parse().ok()).collect()
 }
 
 /// Publishes after a server became reachable. A server enters the routing table a moment after
@@ -424,6 +476,8 @@ impl Host {
         };
         let m = s.client.messenger();
         let mut values = Vec::new();
+        // The watch asks for our own mailbox with our own address.
+        let anonymous = m.ui_setting("anonymous").await.is_ok_and(|v| v == "1");
         for key in ["notify", "background", "block_capture", "requests"] {
             let Ok(v) = m.ui_setting(key).await else {
                 return;
@@ -438,7 +492,7 @@ impl Host {
             background: background.clone(),
             block_capture: block_capture == "1",
         };
-        let wanted = choices.notify && background != "0" && (password || phone);
+        let wanted = choices.notify && background != "0" && (password || phone) && !anonymous;
         let file = wanted.then(|| {
             let (own, contact) = (m.mailbox(), m.contact_mailbox());
             WatchFile::new(&s.network.targets(), own, contact, requests == "1")
@@ -457,14 +511,50 @@ impl Host {
         }
     }
 
+    /// Turning the anonymous mode on or off starts the network anew, with another key.
+    async fn switch_anonymous(&mut self) {
+        let Some(s) = self.session.as_ref() else {
+            return;
+        };
+        let m = s.client.messenger();
+        let Ok(wanted) = m.ui_setting("anonymous").await.map(|v| v == "1") else {
+            return;
+        };
+        if wanted == s.is_anonymous() || !s.calls.is_empty() {
+            return;
+        }
+        let Ok(keypair) = node_key(m.store()).await else {
+            return;
+        };
+        let Some(mut s) = self.session.take() else {
+            return;
+        };
+        self.kept_server = s.network.take_hosted();
+        let (invite, events, saved, choices) = (s.invite, s.events, s.saved, s.choices);
+        s.client.net().shutdown().await;
+        let messenger = s.client.into_messenger();
+        drop(s.network);
+        if Box::pin(self.start(messenger, keypair)).await.is_err() {
+            // The account is closed now; opening it again starts everything.
+            tracing::error!(event = "desktop.restart_failed");
+            return;
+        }
+        if let Some(new) = self.session.as_mut() {
+            new.invite = invite;
+            new.events = events;
+            new.saved = saved;
+            new.choices = choices;
+        }
+    }
+
     /// Shares the network as the settings say, and tells contacts when this device can be
     /// reached in another way than before.
     async fn take_part(&mut self, now: u64) {
         let shares = self.shares;
+        Box::pin(self.switch_anonymous()).await;
         let Some(s) = self.session.as_mut() else {
             return;
         };
-        let store = s.client.messenger().store();
         let m = s.client.messenger();
         let mut on = [false; 3];
         for (key, on) in ["help_network", "open_router", "hide_my_ip"]
@@ -480,8 +570,10 @@ impl Host {
         let wanted = Sharing {
             help: help && shares,
             open_router: open_router && shares,
-            private,
+            private: private || s.is_anonymous(),
         };
+        s.keep_anonymous().await;
+        let store = s.client.messenger().store();
         s.network.share(store, &self.data, wanted).await;
         s.network.look_around(store).await;
         let reach = s.network.reach().await;
@@ -637,7 +729,7 @@ impl Host {
         self.tell(&events).await;
         if n.is_multiple_of(APPLY_EVERY_TICKS) {
             self.apply_settings().await;
-            self.take_part(now).await;
+            Box::pin(self.take_part(now)).await;
         }
         let Some(s) = self.session.as_mut() else {
             return;
@@ -768,6 +860,7 @@ impl Host {
             outbox_at: 0,
             outbox_wait: OUTBOX_FIRST_TICKS,
             asleep: false,
+            entries: Vec::new(),
             reach: Reach::default(),
             watch_file: None,
             choices: None,

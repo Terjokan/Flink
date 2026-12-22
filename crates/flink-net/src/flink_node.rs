@@ -1,4 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::hash_map::RandomState;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::BuildHasher as _;
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -21,6 +24,7 @@ use libp2p::{
 };
 use tokio::sync::{mpsc, oneshot};
 
+use crate::door_keeper::{DoorKeeper, source};
 use crate::flink_behaviour::FlinkBehaviourEvent;
 use crate::handshake::{HandshakeInitiator, respond};
 use crate::{
@@ -45,6 +49,48 @@ fn relay_config(server: bool) -> relay::Config {
         max_circuit_bytes: 64 * 1024,
         ..relay::Config::default()
     }
+}
+
+/// Relays asked to keep a place for this device, and how long one that refused is left alone.
+const PLACES: usize = 3;
+const REFUSED_TIME: Duration = Duration::from_secs(120);
+
+/// A node with this share of its places taken is busy: it sends newcomers on to others and
+/// lets them stay only for this time, enough to learn where to go and to hand something over.
+const BUSY_PERCENT: usize = 80;
+const GUEST_TIME: Duration = Duration::from_secs(20);
+/// Members named to somebody who asks.
+const NAMED: usize = 8;
+/// Requests from one address, for everybody behind it together.
+const ADDRESS_BURST: u32 = 400;
+const ADDRESS_PER_SEC: u32 = 200;
+const MAX_KNOWN_ADDRS: usize = 32;
+
+/// Members with their addresses.
+pub type Members = Vec<(PeerId, Vec<Multiaddr>)>;
+
+/// So many of the members next to a mailbox may be in one network (/16): whoever wants to
+/// surround a mailbox needs many networks, not only many ids.
+pub const PER_NETWORK: usize = 3;
+
+/// The closest to a key of the table first.
+pub fn sort_by_distance(key: &[u8], peers: &mut [PeerId]) {
+    let key = kad::KBucketKey::new(key.to_vec());
+    peers.sort_by_cached_key(|p| key.distance(&kad::KBucketKey::from(*p)));
+}
+
+/// How busy a node is, and where else to go.
+#[derive(Debug, Clone, Default)]
+pub struct Load {
+    pub busy: bool,
+    /// Some connected members, every time others.
+    pub members: Vec<Multiaddr>,
+}
+
+/// The places others can take, and how many of them one address may have.
+fn places_for(max_connections: u32) -> (u32, usize) {
+    let inbound = max_connections.saturating_sub(max_connections / 8);
+    (inbound, (inbound as usize / 8).max(8))
 }
 
 /// The port next to `/tcp/<port>` where servers and helpers speak QUIC. UDP on the same number
@@ -72,12 +118,29 @@ pub fn quic_twin(addr: &Multiaddr) -> Option<Multiaddr> {
 }
 
 /// Whether an address makes sense outside of the own network. Names do.
-fn is_everywhere(a: &Multiaddr) -> bool {
+pub(crate) fn is_everywhere(a: &Multiaddr) -> bool {
     match a.iter().next() {
         Some(Protocol::Ip4(ip)) => crate::port_mapper::is_public(ip),
         Some(Protocol::Ip6(ip)) => ip.segments().first().is_some_and(|s| s & 0xe000 == 0x2000),
         Some(Protocol::Dns(_) | Protocol::Dns4(_) | Protocol::Dns6(_)) => true,
         _ => false,
+    }
+}
+
+/// Whether a peer seen at `seen` may claim this address. Otherwise anybody could name a
+/// stranger's computer and let the whole network knock there.
+fn is_own(a: &Multiaddr, seen: Option<&IpAddr>) -> bool {
+    match (source(a), seen) {
+        // We dialled it by its name.
+        (_, None) => true,
+        (Some(claimed), Some(seen)) => {
+            let public = match seen {
+                IpAddr::V4(ip) => crate::port_mapper::is_public(*ip),
+                IpAddr::V6(ip) => ip.segments().first().is_some_and(|s| s & 0xe000 == 0x2000),
+            };
+            !public || claimed == *seen
+        }
+        (None, Some(_)) => false,
     }
 }
 
@@ -141,6 +204,8 @@ enum Command {
     AwaitDirect(PeerId, oneshot::Sender<()>),
     DirectPeers(oneshot::Sender<Vec<PeerId>>),
     Serve(bool),
+    Load(oneshot::Sender<Load>),
+    Disconnect(PeerId),
     Members(oneshot::Sender<Vec<(PeerId, Multiaddr)>>),
     Handshake(PeerId, oneshot::Sender<Result<u16, NetError>>),
     Request {
@@ -157,7 +222,7 @@ enum Command {
     Bootstrap(oneshot::Sender<Result<(), NetError>>),
     PutRecord(Vec<u8>, Vec<u8>, oneshot::Sender<Result<(), NetError>>),
     GetRecord(Vec<u8>, oneshot::Sender<Result<Vec<u8>, NetError>>),
-    ClosestPeers(Vec<u8>, oneshot::Sender<Result<Vec<PeerId>, NetError>>),
+    ClosestPeers(Vec<u8>, oneshot::Sender<Result<Members, NetError>>),
     Shutdown,
 }
 
@@ -249,6 +314,15 @@ impl NodeHandle {
         self.call(Command::Members).await.unwrap_or_default()
     }
 
+    /// Whether this node has enough to do, and members that could take over.
+    pub async fn load(&self) -> Load {
+        self.call(Command::Load).await.unwrap_or_default()
+    }
+
+    pub async fn disconnect(&self, peer: PeerId) {
+        let _ = self.commands.send(Command::Disconnect(peer)).await;
+    }
+
     /// Runs the signed version handshake (if not done yet) and returns the version.
     pub async fn handshake(&self, peer: PeerId) -> Result<u16, NetError> {
         self.call(|tx| Command::Handshake(peer, tx)).await?
@@ -293,6 +367,19 @@ impl NodeHandle {
 
     /// The peers closest to `key` (XOR distance), found with an O(log n) Kademlia lookup.
     pub async fn closest_peers(&self, key: Vec<u8>) -> Result<Vec<PeerId>, NetError> {
+        let found = self.closest_members(key).await?;
+        Ok(found.into_iter().map(|(p, _)| p).collect())
+    }
+
+    /// Finds a member of the network by its id. The search ends with a connection to it.
+    pub async fn meet(&self, peer: PeerId) {
+        if !self.is_direct(peer).await {
+            let _ = self.closest_members(peer.to_bytes()).await;
+        }
+    }
+
+    /// The same with their addresses.
+    pub async fn closest_members(&self, key: Vec<u8>) -> Result<Members, NetError> {
         self.call(|tx| Command::ClosestPeers(key, tx)).await?
     }
 
@@ -333,6 +420,14 @@ struct NodeLoop {
     dht_servers: HashSet<PeerId>,
     ip_limiter: IpRangeLimiter,
     rate: PeerRateLimiter,
+    address_rate: PeerRateLimiter<IpAddr>,
+    /// Where connected peers come from, as seen here.
+    seen_from: HashMap<PeerId, IpAddr>,
+    max_inbound: usize,
+    /// Newcomers of a busy time, and until when they may stay.
+    guests: VecDeque<(tokio::time::Instant, PeerId, ConnectionId)>,
+    /// Relays that had no place for us.
+    refused: HashMap<Multiaddr, Instant>,
     dials: HashMap<ConnectionId, oneshot::Sender<Result<(), NetError>>>,
     queries: HashMap<QueryId, QueryReply>,
     listen_addrs: Vec<Multiaddr>,
@@ -353,7 +448,7 @@ enum QueryReply {
     Bootstrap(oneshot::Sender<Result<(), NetError>>),
     Put(oneshot::Sender<Result<(), NetError>>),
     Get(oneshot::Sender<Result<Vec<u8>, NetError>>),
-    Closest(oneshot::Sender<Result<Vec<PeerId>, NetError>>),
+    Closest(oneshot::Sender<Result<Members, NetError>>),
 }
 
 /// Starts a node on the current tokio runtime. Returns the handle and the stream of inbound
@@ -430,6 +525,11 @@ pub async fn start_node(
         dht_servers: HashSet::new(),
         ip_limiter: IpRangeLimiter::new(config.max_peers_per_ip_range),
         rate: PeerRateLimiter::new(config.rate_burst, config.rate_per_sec, 4096),
+        address_rate: PeerRateLimiter::new(ADDRESS_BURST, ADDRESS_PER_SEC, 4096),
+        seen_from: HashMap::new(),
+        max_inbound: places_for(max_connections).0 as usize,
+        guests: VecDeque::new(),
+        refused: HashMap::new(),
         dials: HashMap::new(),
         queries: HashMap::new(),
         listen_addrs: Vec::new(),
@@ -469,6 +569,8 @@ fn create_behaviour(
     kad_cfg.set_kbucket_inserts(kad::BucketInserts::Manual);
     kad_cfg.set_query_timeout(Duration::from_secs(30));
     kad_cfg.set_max_packet_size(80 * 1024);
+    // Searches go several ways that share no member: one liar on the way misleads only one.
+    kad_cfg.disjoint_query_paths(true);
     let mut ping_cfg = ping::Config::new();
     let mut autonat_cfg = autonat::Config::default();
     if quiet {
@@ -486,15 +588,19 @@ fn create_behaviour(
     } else {
         kad::Mode::Client
     }));
+    let (max_inbound, per_address) = places_for(max_connections);
     let limits = libp2p_connection_limits::ConnectionLimits::default()
         .with_max_established(Some(max_connections))
+        .with_max_established_incoming(Some(max_inbound))
         .with_max_established_per_peer(Some(4))
         .with_max_pending_incoming(Some(64))
         .with_max_pending_outgoing(Some(64));
     FlinkBehaviour {
+        door: DoorKeeper::new(per_address),
         limits: libp2p_connection_limits::Behaviour::new(limits),
         identify: identify::Behaviour::new(
             identify::Config::new("/flink/id/1".to_owned(), key.public())
+                .with_push_listen_addr_updates(true)
                 .with_hide_listen_addrs(private),
         ),
         ping: ping::Behaviour::new(ping_cfg),
@@ -523,6 +629,7 @@ impl NodeLoop {
         let mut still: Option<tokio::time::Instant> = None;
         let mut asleep = false;
         loop {
+            let next_guest = self.guests.front().map(|g| g.0);
             tokio::select! {
                 cmd = commands.recv() => match cmd {
                     None | Some(Command::Shutdown) => break,
@@ -537,6 +644,9 @@ impl NodeLoop {
                     Some(c) => self.on_command(c),
                 },
                 event = self.swarm.select_next_some(), if !asleep => self.on_swarm_event(event),
+                () = tokio::time::sleep_until(next_guest.unwrap_or_else(tokio::time::Instant::now)), if next_guest.is_some() && !asleep => {
+                    self.see_off_guest();
+                }
                 () = tokio::time::sleep_until(still.unwrap_or_else(tokio::time::Instant::now)), if still.is_some() => {
                     (still, asleep) = (None, true);
                 }
@@ -594,6 +704,12 @@ impl NodeLoop {
                 }
             }
             Command::Serve(on) => self.serve(on),
+            Command::Load(tx) => {
+                let _ = tx.send(self.load());
+            }
+            Command::Disconnect(peer) => {
+                let _ = self.swarm.disconnect_peer_id(peer);
+            }
             Command::Members(tx) => {
                 let _ = tx.send(self.members());
             }
@@ -690,13 +806,50 @@ impl NodeLoop {
         }
     }
 
+    fn is_busy(&self) -> bool {
+        let inbound = self.swarm.behaviour().door.inbound();
+        inbound.saturating_mul(100) >= self.max_inbound.saturating_mul(BUSY_PERCENT)
+    }
+
+    fn load(&self) -> Load {
+        let mut members = self.members();
+        // New keys every time: another order for everybody who asks.
+        let dice = RandomState::new();
+        members.sort_by_cached_key(|(p, _)| dice.hash_one(p));
+        members.truncate(NAMED);
+        Load {
+            busy: self.is_busy(),
+            members: members.into_iter().map(|(_, a)| a).collect(),
+        }
+    }
+
+    /// The time of a guest is over. Members of the own table stay: the network needs them.
+    fn see_off_guest(&mut self) {
+        let Some((_, peer, connection)) = self.guests.pop_front() else {
+            return;
+        };
+        if !self.is_busy() {
+            return;
+        }
+        let key = kad::KBucketKey::from(peer);
+        let bucket = self.swarm.behaviour_mut().kad.kbucket(peer);
+        let in_table = bucket.is_some_and(|b| b.iter().any(|e| *e.node.key == key));
+        if !in_table && self.swarm.close_connection(connection) {
+            tracing::debug!(event = "net.sent_on");
+        }
+    }
+
+    /// `relays` in the order of preference; the first that agree are taken.
     fn reserve(&mut self, relays: &[Multiaddr]) {
         if self.private {
             return;
         }
+        self.refused.retain(|_, t| t.elapsed() < REFUSED_TIME);
         let wanted: Vec<Multiaddr> = relays
             .iter()
             .map(|r| r.clone().with(Protocol::P2pCircuit))
+            .filter(|w| !self.refused.contains_key(w))
+            .take(PLACES)
             .collect();
         let old: Vec<ListenerId> = self
             .places
@@ -749,7 +902,10 @@ impl NodeLoop {
             .filter(|p| self.sessions.contains_key(p) && self.is_direct(p))
             .filter_map(|p| {
                 let addrs = self.known_addrs.get(p)?;
-                let mut public = addrs.iter().filter(|a| is_everywhere(a) && !is_circuit(a));
+                let seen = self.seen_from.get(p);
+                let mut public = addrs
+                    .iter()
+                    .filter(|a| is_everywhere(a) && !is_circuit(a) && is_own(a, seen));
                 let addr = public.clone().find(tcp).or_else(|| public.next())?;
                 Some((*p, addr.clone().with_p2p(*p).ok()?))
             })
@@ -767,6 +923,9 @@ impl NodeLoop {
             self.external.retain(|a| *a != addr);
         }
         self.update_role();
+        // Identify tells connected peers only about new listening addresses by itself.
+        let connected: Vec<PeerId> = self.connections.keys().copied().collect();
+        self.swarm.behaviour_mut().identify.push(connected);
     }
 
     /// Only direct connections are left, so the next request takes one.
@@ -862,6 +1021,15 @@ impl NodeLoop {
                     let _ = tx.send(Ok(()));
                 }
                 let relayed = endpoint.is_relayed();
+                if let Some(ip) = source(endpoint.get_remote_address()).filter(|_| !relayed) {
+                    self.seen_from.insert(peer_id, ip);
+                }
+                if endpoint.is_listener()
+                    && self.is_busy()
+                    && let Some(end) = tokio::time::Instant::now().checked_add(GUEST_TIME)
+                {
+                    self.guests.push_back((end, peer_id, connection_id));
+                }
                 self.connections
                     .entry(peer_id)
                     .or_default()
@@ -892,7 +1060,9 @@ impl NodeLoop {
                 self.listen_addrs.retain(|a| *a != address);
             }
             SwarmEvent::ListenerClosed { listener_id, .. } => {
-                self.places.remove(&listener_id);
+                if let Some((relay, false)) = self.places.remove(&listener_id) {
+                    self.refused.insert(relay, Instant::now());
+                }
             }
             SwarmEvent::OutgoingConnectionError { connection_id, .. } => {
                 if let Some(tx) = self.dials.remove(&connection_id) {
@@ -916,6 +1086,8 @@ impl NodeLoop {
                 self.sessions.remove(&peer_id);
                 self.dht_servers.remove(&peer_id);
                 self.ip_limiter.remove(&peer_id);
+                self.seen_from.remove(&peer_id);
+                self.known_addrs.remove(&peer_id);
             }
             SwarmEvent::Behaviour(FlinkBehaviourEvent::Identify(identify::Event::Received {
                 peer_id,
@@ -924,7 +1096,9 @@ impl NodeLoop {
             })) => {
                 let set = self.known_addrs.entry(peer_id).or_default();
                 for a in info.listen_addrs.into_iter().take(16) {
-                    set.insert(a);
+                    if set.len() < MAX_KNOWN_ADDRS {
+                        set.insert(a);
+                    }
                 }
                 // The port we dial from is the one we listen on (QUIC). Some routers show
                 // another one outside; identify would replace it with ours, but the one outside
@@ -986,7 +1160,10 @@ impl NodeLoop {
             }
             QueryResult::GetClosestPeers(Ok(GetClosestPeersOk { peers, .. })) => {
                 if let Some(QueryReply::Closest(tx)) = self.queries.remove(&id) {
-                    let _ = tx.send(Ok(peers.into_iter().map(|p| p.peer_id).collect()));
+                    let _ = tx.send(Ok(peers
+                        .into_iter()
+                        .map(|p| (p.peer_id, p.addrs))
+                        .collect()));
                 }
             }
             QueryResult::PutRecord(r) => {
@@ -1092,7 +1269,10 @@ impl NodeLoop {
     }
 
     fn on_inbound(&mut self, peer: PeerId, request: RpcFrame, channel: ResponseChannel<RpcFrame>) {
-        if !self.rate.try_take(peer, Instant::now()) {
+        let now = Instant::now();
+        let from = self.seen_from.get(&peer).filter(|ip| !ip.is_loopback());
+        let crowd = from.is_some_and(|ip| !self.address_rate.try_take(*ip, now));
+        if crowd || !self.rate.try_take(peer, now) {
             tracing::warn!(event = "net.rate_limited");
             return; // dropping the channel closes the stream
         }

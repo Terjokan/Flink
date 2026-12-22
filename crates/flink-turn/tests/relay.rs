@@ -17,7 +17,7 @@ struct World {
 
 impl World {
     fn new(tickets: impl Fn(&RelayServer) -> Vec<Ticket>) -> Self {
-        let server = RelayServer::new().unwrap();
+        let server = RelayServer::new(8).unwrap();
         let clock = Instant::now();
         let clients = tickets(&server)
             .into_iter()

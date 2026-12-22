@@ -16,7 +16,9 @@ pub const TICKET_SECS: u64 = 12 * 3600;
 const LIFETIME: u64 = 600;
 const PERMISSION: u64 = 300;
 const CHANNEL_LIFE: u64 = 600;
-const MAX_ALLOCATIONS: usize = 512;
+/// Clients at the same time on a server, and on a computer that only helps.
+pub const SERVER_CLIENTS: usize = 512;
+pub const HELPER_CLIENTS: usize = 16;
 /// A device asks once per network interface.
 const MAX_PER_TICKET: usize = 12;
 const MAX_PEERS: usize = 64;
@@ -72,6 +74,7 @@ impl Allocation {
 
 /// The relay. Times are unix seconds.
 pub struct RelayServer {
+    max_clients: usize,
     secret: SecretBytes<32>,
     nonce: String,
     /// By the address the client sends from.
@@ -83,8 +86,9 @@ pub struct RelayServer {
 pub type Outgoing = Vec<(SocketAddr, Vec<u8>)>;
 
 impl RelayServer {
-    pub fn new() -> Result<Self, CryptoError> {
+    pub fn new(max_clients: usize) -> Result<Self, CryptoError> {
         Ok(Self {
+            max_clients,
             secret: SecretBytes::new(random_array()?),
             nonce: BASE64URL_NOPAD.encode(&random_array::<12>()?),
             clients: HashMap::new(),
@@ -104,6 +108,11 @@ impl RelayServer {
             password: self.password(&username),
             username,
         })
+    }
+
+    /// Whether nobody else finds a place.
+    pub fn is_full(&self) -> bool {
+        self.clients.len() >= self.max_clients
     }
 
     /// Forgets clients that are gone.
@@ -307,7 +316,7 @@ impl RelayServer {
                 if same.count() >= MAX_PER_TICKET {
                     return refuse(m, 486, Some(key));
                 }
-                if self.clients.len() >= MAX_ALLOCATIONS {
+                if self.is_full() {
                     return refuse(m, 508, Some(key));
                 }
                 let relayed = self.free_address()?;

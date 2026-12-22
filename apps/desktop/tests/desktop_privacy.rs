@@ -715,3 +715,43 @@ async fn background_scenario() {
     drop((a, b));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The switch for the anonymous mode: another network key than the one contacts know, no files,
+/// calls only over a relay, nothing that asks for our mailbox while locked; and back again.
+#[test]
+fn anonymous_switch_closes_every_leak() {
+    let t = std::thread::Builder::new()
+        .stack_size(flink_core::STACK_SIZE)
+        .spawn(|| {
+            flink_core::create_runtime().unwrap().block_on(async {
+                let dir = std::env::temp_dir().join(format!("flink-anon-{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                let (_nodes, boot) = relays(&dir).await;
+                let mut h = Host::new(dir.join("a"), dir.join("a-dl"), boot);
+                let req = json!({ "name": "Ann", "passphrase": "a long passphrase" });
+                call(&mut h, "create_account", req).await;
+                let lasting = h.session.as_ref().unwrap().client.net().peer_id();
+                let set = |v: &str| json!({ "key": "anonymous", "value": v });
+                call(&mut h, "set_setting", set("1")).await;
+                Box::pin(h.background(20)).await;
+                let s = h.session.as_ref().unwrap();
+                assert!(s.is_anonymous());
+                assert_ne!(s.client.net().peer_id(), lasting);
+                assert!(s.client.net().is_private());
+                let file = json!({
+                    "id": "00".repeat(32), "name": "a.txt", "mime": "text/plain", "data": ""
+                });
+                let refused = Box::pin(dispatch(&mut h, "send_file", &file)).await;
+                assert_eq!(refused.unwrap_err().code(), "anonymous_files");
+                call(&mut h, "set_setting", set("0")).await;
+                Box::pin(h.background(40)).await;
+                let s = h.session.as_ref().unwrap();
+                assert!(!s.is_anonymous());
+                assert_eq!(s.client.net().peer_id(), lasting);
+                let _ = std::fs::remove_dir_all(&dir);
+            });
+        })
+        .unwrap();
+    t.join().unwrap();
+}

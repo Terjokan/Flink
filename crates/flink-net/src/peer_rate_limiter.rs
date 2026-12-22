@@ -1,17 +1,18 @@
 use std::collections::HashMap;
+use std::hash::Hash;
 use std::time::Instant;
 
 use libp2p::PeerId;
 
-/// Token bucket per peer, with a bounded number of tracked peers.
-pub struct PeerRateLimiter {
+/// Token bucket per peer (or per address), with a bounded number of tracked ones.
+pub struct PeerRateLimiter<K = PeerId> {
     capacity: f64,
     refill_per_sec: f64,
     max_peers: usize,
-    buckets: HashMap<PeerId, (f64, Instant)>,
+    buckets: HashMap<K, (f64, Instant)>,
 }
 
-impl PeerRateLimiter {
+impl<K: Copy + Eq + Hash> PeerRateLimiter<K> {
     pub fn new(capacity: u32, refill_per_sec: u32, max_peers: usize) -> Self {
         Self {
             capacity: f64::from(capacity),
@@ -21,7 +22,7 @@ impl PeerRateLimiter {
         }
     }
 
-    pub fn try_take(&mut self, peer: PeerId, now: Instant) -> bool {
+    pub fn try_take(&mut self, peer: K, now: Instant) -> bool {
         if !self.buckets.contains_key(&peer) && self.buckets.len() >= self.max_peers {
             // Forget the stalest peer; bounded memory beats perfect fairness.
             if let Some(oldest) = self

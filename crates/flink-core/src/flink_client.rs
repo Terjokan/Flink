@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -7,13 +7,14 @@ use flink_mailbox::{
     DEFAULT_COPIES, MAILBOX_POW_BITS, MAX_COPIES, MIN_ONLINE_AT_SEND, MailboxOwner, copies_suffice,
     envelope_id, storage_proof, watch_hash,
 };
-use flink_net::{InboundRequest, Multiaddr, NodeHandle, PeerId, Protocol, RpcKind};
+use flink_net::{InboundRequest, Multiaddr, NodeHandle, OnionRouter, PeerId, Protocol, RpcKind};
 use flink_store::Store;
 use flink_types::{decode_limited, encode_canonical, pb};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 use crate::CoreError;
+use crate::veil::{FETCH_EVERY, SharedVeil, Veil, Way};
 
 /// A presence record is trusted for this long after it was published.
 const PRESENCE_TTL_SECS: u64 = 3600;
@@ -81,6 +82,8 @@ pub struct FlinkClient<S: Store> {
     homes: Mutex<HashMap<[u8; 32], Vec<PeerId>>>,
     /// Members that did not answer a moment ago.
     silent: Mutex<HashMap<PeerId, Instant>>,
+    /// Set in anonymous mode.
+    veil: SharedVeil,
 }
 
 #[derive(Clone, Copy)]
@@ -287,6 +290,7 @@ impl<S: Store> FlinkClient<S> {
             unreachable: Arc::default(),
             homes: Mutex::default(),
             silent: Mutex::default(),
+            veil: SharedVeil::default(),
         })
     }
 
@@ -318,8 +322,13 @@ impl<S: Store> FlinkClient<S> {
 
     /// The members closest to a mailbox id in the DHT: some of them hold the mailbox.
     pub async fn neighbours(&self, mailbox_id: &[u8; 32]) -> Result<Vec<PeerId>, CoreError> {
+        if let Some(way) = self.way() {
+            let near = way.closest(mailbox_id).await;
+            return near.ok_or(CoreError::NotDelivered);
+        }
         let own = self.net.peer_id();
-        let peers = self.net.closest_peers(mailbox_id.to_vec()).await?;
+        let found = self.net.closest_members(mailbox_id.to_vec()).await?;
+        let peers = flink_net::diverse(mailbox_id, found, flink_net::PER_NETWORK);
         Ok(peers
             .into_iter()
             .filter(|p| *p != own)
@@ -405,6 +414,7 @@ impl<S: Store> FlinkClient<S> {
         action: pb::mailbox_auth::Action,
         now: u64,
     ) -> Result<Vec<(PeerId, pb::MailboxResponse)>, CoreError> {
+        let way = self.way();
         let mut signed = HashMap::new();
         for peer in peers {
             let request = self
@@ -412,6 +422,12 @@ impl<S: Store> FlinkClient<S> {
                 .auth_request(&peer.to_bytes(), action.clone(), now)
                 .map_err(flink_chat::ChatError::from)?;
             signed.insert(*peer, request);
+        }
+        if let Some(way) = way {
+            let one = |(p, r)| (vec![p], pb::mailbox_request::Request::Auth(r));
+            let mut answers = way.holders(signed.into_iter().map(one).collect()).await;
+            answers.retain(|(_, r)| r.status == STATUS_OK);
+            return Ok(answers);
         }
         let mut answers = self
             .gather(peers, enough, |net, peer| {
@@ -430,8 +446,11 @@ impl<S: Store> FlinkClient<S> {
     /// their ids, and uploads token hashes. Members that already have it keep it, also when
     /// closer ones have joined since. Returns how many hold each.
     pub async fn register_mailboxes(&self, now: u64) -> Result<(usize, usize), CoreError> {
-        let own = self.register_mailbox(false, now).await?;
-        Ok((own, self.register_mailbox(true, now).await?))
+        let (own, contact) = tokio::join!(
+            self.register_mailbox(false, now),
+            self.register_mailbox(true, now)
+        );
+        Ok((own?, contact?))
     }
 
     async fn register_mailbox(&self, contact: bool, now: u64) -> Result<usize, CoreError> {
@@ -453,12 +472,17 @@ impl<S: Store> FlinkClient<S> {
                 let owner = self.owner(contact);
                 owner.create_request(0, self.mailbox_pow_bits, contact)
             });
-            let accepted: Vec<PeerId> = self
-                .gather(&asked, asked.len(), |net, peer| {
-                    let request = pb::mailbox_request::Request::Create(create.clone());
+            let request = pb::mailbox_request::Request::Create(create.clone());
+            let answers = if let Some(way) = self.way() {
+                way.holders(vec![(asked, request)]).await
+            } else {
+                self.gather(&asked, asked.len(), |net, peer| {
+                    let request = request.clone();
                     async move { ask_holder(&net, peer, request).await }
                 })
                 .await
+            };
+            let accepted: Vec<PeerId> = answers
                 .into_iter()
                 .filter(|(_, r)| r.status == STATUS_OK)
                 .map(|(p, _)| p)
@@ -499,9 +523,12 @@ impl<S: Store> FlinkClient<S> {
     /// Publishes our signed prekeys in the DHT under our account id.
     pub async fn publish_prekeys(&self) -> Result<(), CoreError> {
         let value = encode_canonical(self.messenger.published_prekeys());
-        self.net
-            .put_record(self.messenger.prekey_record_key().to_vec(), value)
-            .await?;
+        let key = self.messenger.prekey_record_key().to_vec();
+        if let Some(way) = self.way() {
+            let kept = way.put_record(key, value).await;
+            return kept.then_some(()).ok_or(CoreError::NotDelivered);
+        }
+        self.net.put_record(key, value).await?;
         Ok(())
     }
 
@@ -509,6 +536,9 @@ impl<S: Store> FlinkClient<S> {
     /// that work from everywhere, those in the own network, and relays that introduce us. A
     /// private device publishes none.
     pub async fn publish_presence(&self, now: u64) -> Result<(), CoreError> {
+        if self.way().is_some() {
+            return Ok(());
+        }
         let addrs = if self.net.is_private() {
             Vec::new()
         } else {
@@ -540,7 +570,7 @@ impl<S: Store> FlinkClient<S> {
         let mut added = 0usize;
         for (account, device) in self.messenger.devices_needing_session().await? {
             let key = flink_chat::prekey_record_key(&account, &device);
-            let Ok(bytes) = self.net.get_record(key.to_vec()).await else {
+            let Ok(bytes) = self.record(key.to_vec()).await else {
                 continue;
             };
             let Ok(published) = decode_limited::<pb::PublishedPrekeys>(&bytes) else {
@@ -562,8 +592,7 @@ impl<S: Store> FlinkClient<S> {
     ) -> Result<[u8; 32], CoreError> {
         let invite = decode_invite_link(link)?;
         let record = self
-            .net
-            .get_record(invite.prekey_bundle_ref.clone())
+            .record(invite.prekey_bundle_ref.clone())
             .await
             .map_err(|_| CoreError::PrekeysNotFound)?;
         // Signatures are checked by start_contact before anything inside is used.
@@ -683,7 +712,11 @@ impl<S: Store> FlinkClient<S> {
     ) -> Result<(), CoreError> {
         // Never queued: a call offer that arrives later is worse than none.
         for e in self.messenger.send_call_signal(to, signal, now).await? {
-            self.deliver(&e).await?;
+            if let Some(way) = self.way() {
+                tokio::spawn(async move { way.store(&e).await });
+            } else {
+                self.deliver(&e).await?;
+            }
         }
         Ok(())
     }
@@ -696,7 +729,16 @@ impl<S: Store> FlinkClient<S> {
         now: u64,
     ) -> Result<(), CoreError> {
         for e in out {
-            if let Err(err) = self.deliver(&e).await {
+            if self.way().is_some() {
+                // Goes out in the background: the way takes some seconds.
+                let key = self
+                    .messenger
+                    .queue_envelope(&e, message.as_ref(), now)
+                    .await?;
+                if let Some(v) = lock(&self.veil).as_mut() {
+                    v.send(&key, e);
+                }
+            } else if let Err(err) = self.deliver(&e).await {
                 tracing::info!(event = "client.queued", error = %err);
                 self.messenger
                     .queue_envelope(&e, message.as_ref(), now)
@@ -712,8 +754,23 @@ impl<S: Store> FlinkClient<S> {
         let mut changed = BTreeSet::new();
         // One failure per mailbox and pass: more would only fail the same way.
         let mut unreachable: BTreeSet<Vec<u8>> = BTreeSet::new();
+        // In anonymous mode the envelopes travel in the background.
+        let (veiled, sent) = match lock(&self.veil).as_mut() {
+            Some(v) => (true, v.sent()),
+            None => (false, HashSet::new()),
+        };
+        let mut waiting = false;
         for (key, r) in self.messenger.outbox().await? {
             let chat = <[u8; 32]>::try_from(r.chat_id.as_slice()).ok();
+            if sent.contains(&key) {
+                self.messenger.remove_from_outbox(&key).await?;
+                changed.extend(chat);
+                continue;
+            }
+            if lock(&self.veil).as_ref().is_some_and(|v| v.is_on_way(&key)) {
+                waiting = true;
+                continue;
+            }
             if r.expires_at <= now {
                 if let Some(chat) = &chat {
                     self.messenger.mark_failed(chat, &r.message_id).await?;
@@ -732,6 +789,13 @@ impl<S: Store> FlinkClient<S> {
                     peer_id: (!r.peer_id.is_empty()).then_some(r.peer_id),
                     contact_request: r.contact_request,
                 };
+                if veiled {
+                    if let Some(v) = lock(&self.veil).as_mut() {
+                        v.send(&key, envelope);
+                    }
+                    waiting = true;
+                    continue;
+                }
                 if self.deliver(&envelope).await.is_err() {
                     unreachable.insert(r.mailbox_id);
                     continue;
@@ -740,12 +804,16 @@ impl<S: Store> FlinkClient<S> {
             self.messenger.remove_from_outbox(&key).await?;
             changed.extend(chat);
         }
-        Ok((changed, !unreachable.is_empty()))
+        Ok((changed, waiting || !unreachable.is_empty()))
     }
 
     /// Direct to the device if it is online, otherwise to the mailbox holders.
     /// Returns true when delivered directly.
     pub async fn deliver(&self, e: &OutgoingEnvelope) -> Result<bool, CoreError> {
+        if let Some(way) = self.way() {
+            let stored = way.store(e).await;
+            return stored.then_some(false).ok_or(CoreError::NotDelivered);
+        }
         if !e.contact_request
             && !self.net.is_private()
             && let Some(peer) = e.peer_id.as_deref().and_then(|p| p.parse::<PeerId>().ok())
@@ -837,6 +905,10 @@ impl<S: Store> FlinkClient<S> {
     /// Fetched envelopes are deleted at every holder once processed and stored.
     pub async fn receive(&mut self, now: u64) -> Result<Vec<ChatEvent>, CoreError> {
         let mut events = self.receive_direct(now).await;
+        if self.way().is_some() {
+            events.extend(self.receive_veiled(now).await?);
+            return Ok(events);
+        }
         for contact in [false, true] {
             events.extend(self.receive_mailbox(contact, now).await?);
         }
@@ -923,6 +995,10 @@ impl<S: Store> FlinkClient<S> {
     /// Sends receipts at once; what does not go out stays in the outbox.
     async fn send_receipts(&self, receipts: Vec<QueuedEnvelope>) {
         for (key, e) in receipts {
+            if let Some(v) = lock(&self.veil).as_mut() {
+                v.send(&key, e);
+                continue;
+            }
             if self.deliver(&e).await.is_ok()
                 && let Err(err) = self.messenger.remove_from_outbox(&key).await
             {
@@ -1040,6 +1116,24 @@ impl<S: Store> FlinkClient<S> {
                 frames.entry(envelope_id(&f)).or_insert(f);
             }
         }
+        let (events, done) = self.process_frames(frames, now).await;
+        if done.is_empty() {
+            return Ok(events);
+        }
+        let ids: Vec<Vec<u8>> = done.iter().map(|k| k.to_vec()).collect();
+        let delete = pb::mailbox_auth::Action::Delete(pb::MailboxDelete { envelope_ids: ids });
+        self.ask_as_owner(contact, &holders, holders.len(), delete, now)
+            .await?;
+        Ok(events)
+    }
+
+    /// Opens and stores envelopes and sends receipts. Returns the news and the envelopes that
+    /// are done with.
+    async fn process_frames(
+        &mut self,
+        mut frames: BTreeMap<[u8; 32], Vec<u8>>,
+        now: u64,
+    ) -> (Vec<ChatEvent>, Vec<[u8; 32]>) {
         let mut events = Vec::new();
         let mut waiting = Vec::new();
         // Envelopes come in any order; frames waiting for keys (a sender key in another
@@ -1067,14 +1161,126 @@ impl<S: Store> FlinkClient<S> {
         let (events, receipts) = self.record_events(events, now).await;
         // Still waiting: stays at the holders until the keys arrive or the envelope expires.
         frames.retain(|id, _| !waiting.contains(id));
-        if frames.is_empty() {
-            return Ok(events);
+        if !frames.is_empty() {
+            self.send_receipts(receipts).await;
         }
-        self.send_receipts(receipts).await;
-        let ids: Vec<Vec<u8>> = frames.keys().map(|k| k.to_vec()).collect();
-        let delete = pb::mailbox_auth::Action::Delete(pb::MailboxDelete { envelope_ids: ids });
-        self.ask_as_owner(contact, &holders, holders.len(), delete, now)
-            .await?;
+        (events, frames.into_keys().collect())
+    }
+
+    /// Anonymous mode: `origin` sends the packets. If this device is a member of the network,
+    /// that is its member node, so that our packets leave between those of others.
+    /// `entries` are those of the last time.
+    pub fn go_anonymous(&self, origin: Option<NodeHandle>, entries: Vec<PeerId>) {
+        let net = origin.unwrap_or_else(|| self.net.clone());
+        if self.way().is_some_and(|w| w.net.peer_id() == net.peer_id()) {
+            return;
+        }
+        self.net.set_private(true);
+        let router = OnionRouter::new([self.net.peer_id(), net.peer_id()], entries);
+        *lock(&self.veil) = Some(Veil::new(router, net));
+    }
+
+    pub fn leave_anonymous(&self) {
+        *lock(&self.veil) = None;
+    }
+
+    /// The node that sends the packets in anonymous mode.
+    pub fn anonymous_origin(&self) -> Option<PeerId> {
+        self.way().map(|w| w.net.peer_id())
+    }
+
+    fn way(&self) -> Option<Way> {
+        lock(&self.veil).as_ref().map(|v| v.way.clone())
+    }
+
+    /// `None` when not anonymous, otherwise how many members are known for ways, and the entries
+    /// to keep for the next time.
+    pub fn anonymous(&self) -> Option<(usize, Vec<PeerId>)> {
+        let way = self.way()?;
+        Some((way.router.known(), way.router.entries()))
+    }
+
+    /// A record of the DHT, not trusted.
+    async fn record(&self, key: Vec<u8>) -> Result<Vec<u8>, CoreError> {
+        match self.way() {
+            Some(way) => way.get_record(key).await.ok_or(CoreError::NotDelivered),
+            None => Ok(self.net.get_record(key).await?),
+        }
+    }
+
+    /// Visits one holder at a time, at random moments, and takes one envelope with it.
+    async fn receive_veiled(&mut self, now: u64) -> Result<Vec<ChatEvent>, CoreError> {
+        let finished = match lock(&self.veil).as_mut() {
+            Some(v) if v.fetching.as_ref().is_some_and(|(_, t)| t.is_finished()) => {
+                v.fetching.take()
+            }
+            Some(v) if v.fetching.is_none() && v.next_fetch <= Instant::now() => None,
+            _ => return Ok(Vec::new()),
+        };
+        let Some((contact, task)) = finished else {
+            self.visit(now)?;
+            return Ok(Vec::new());
+        };
+        let found = task.await.ok().flatten().unwrap_or_default();
+        let mut frames: BTreeMap<[u8; 32], Vec<u8>> = BTreeMap::new();
+        if let Some(v) = lock(&self.veil).as_mut() {
+            let handled = v.handled(contact);
+            let new = found.into_iter().map(|f| (envelope_id(&f), f));
+            frames.extend(new.filter(|(id, _)| !handled.contains(id)));
+            // More may wait behind this one.
+            let wait = if frames.is_empty() {
+                flink_net::random_time(FETCH_EVERY)
+            } else {
+                v.round = v.round.wrapping_sub(1);
+                Duration::ZERO
+            };
+            v.next_fetch = Instant::now().checked_add(wait).unwrap_or(v.next_fetch);
+        }
+        if frames.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (events, done) = self.process_frames(frames, now).await;
+        if let Some(v) = lock(&self.veil).as_mut() {
+            v.note_handled(contact, done.into_iter());
+        }
         Ok(events)
+    }
+
+    fn visit(&self, now: u64) -> Result<(), CoreError> {
+        let Some((round, handled)) = lock(&self.veil).as_mut().map(|v| {
+            v.round = v.round.wrapping_add(1);
+            // Contact requests are rare.
+            let contact = v.round.is_multiple_of(4);
+            (contact, v.handled(contact))
+        }) else {
+            return Ok(());
+        };
+        let contact = round;
+        let id = self.owner(contact).id();
+        let homes = lock(&self.homes).get(&id).cloned().unwrap_or_default();
+        let Some(holder) = Veil::choose(&homes) else {
+            return Ok(());
+        };
+        let mut actions = Vec::new();
+        if !handled.is_empty() {
+            actions.push(pb::mailbox_auth::Action::Delete(pb::MailboxDelete {
+                envelope_ids: handled.iter().map(|i| i.to_vec()).collect(),
+            }));
+        }
+        actions.push(pb::mailbox_auth::Action::Fetch(pb::MailboxFetch {
+            max_envelopes: 1,
+        }));
+        let mut requests = Vec::new();
+        for a in actions {
+            let signed = self
+                .owner(contact)
+                .auth_request(&holder.to_bytes(), a, now)
+                .map_err(flink_chat::ChatError::from)?;
+            requests.push(pb::mailbox_request::Request::Auth(signed));
+        }
+        if let Some(v) = lock(&self.veil).as_mut() {
+            v.fetch(contact, holder, requests);
+        }
+        Ok(())
     }
 }

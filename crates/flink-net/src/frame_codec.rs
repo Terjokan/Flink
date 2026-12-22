@@ -15,6 +15,8 @@ pub enum RpcKind {
     Registry = 4,
     Manifest = 5,
     Blob = 6,
+    /// A packet that travels over several members; an empty one asks for the key.
+    Onion = 7,
 }
 
 impl RpcKind {
@@ -26,6 +28,7 @@ impl RpcKind {
             4 => Some(Self::Registry),
             5 => Some(Self::Manifest),
             6 => Some(Self::Blob),
+            7 => Some(Self::Onion),
             _ => None,
         }
     }
@@ -35,6 +38,7 @@ impl RpcKind {
             Self::Handshake => 512,
             Self::Direct | Self::Mailbox | Self::Registry | Self::Manifest => MAX_FRAME + 1024,
             Self::Blob => MAX_CHUNK_CIPHERTEXT + 1024,
+            Self::Onion => flink_crypto::ONION_LARGE,
         }
     }
 
@@ -45,6 +49,7 @@ impl RpcKind {
             Self::Direct => 64,
             Self::Registry | Self::Manifest => 1024 * 1024,
             Self::Blob => MAX_CHUNK_CIPHERTEXT + 128 * 1024,
+            Self::Onion => flink_crypto::ONION_LARGE,
         }
     }
 }

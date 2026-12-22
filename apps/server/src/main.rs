@@ -26,6 +26,8 @@ Flink server: passes on messages and keeps them for people who are offline. It c
                         (default: ./flink-server; as a service: /var/lib/flink)
   --quota-mib N         space for waiting messages (default 512)
   --blob-quota-mib N    space for encrypted files, kept for 14 days at most (default 4096)
+  --max-connections N   connections at the same time (default: up to 4000, as many as the
+                        system allows); when busy, newcomers are sent on to other members
   --blob-dir DIR        keep files somewhere else
   --no-relay            do not introduce devices behind routers to each other
   --bootstrap ADDRESS   join the network of this server (may be given several times)
@@ -46,6 +48,7 @@ data folder; the installed program itself never changes.";
 
 struct Options {
     relay: bool,
+    connections: u32,
     quota: u64,
     blob_quota: u64,
     blob_dir: Option<PathBuf>,
@@ -65,6 +68,7 @@ fn stop(message: &str) -> ! {
 fn parse(args: impl IntoIterator<Item = String>) -> Options {
     let mut o = Options {
         relay: true,
+        connections: default_connections(),
         quota: flink_node::DEFAULT_NODE_QUOTA,
         blob_quota: 4 << 30,
         blob_dir: None,
@@ -88,6 +92,13 @@ fn parse(args: impl IntoIterator<Item = String>) -> Options {
             "--relay" => o.relay = true,
             "--no-relay" => o.relay = false,
             "--no-auto-update" => o.auto_update = false,
+            "--max-connections" => {
+                o.connections = value()
+                    .parse()
+                    .ok()
+                    .filter(|n| *n >= 16)
+                    .unwrap_or_else(|| stop("--max-connections needs a number from 16"));
+            }
             "--quota-mib" => o.quota = mebibytes(&value()),
             "--blob-quota-mib" => o.blob_quota = mebibytes(&value()),
             "--publish-manifest" => {
@@ -164,6 +175,8 @@ async fn run(o: Options) {
     };
     let mut config = NetConfig::new(keypair, o.listen);
     config.relay_server = o.relay;
+    config.max_connections = o.connections;
+    let start = flink_net::start_servers(&config.keypair.public().to_peer_id());
     let blobs = o.blob_dir.unwrap_or_else(|| o.data_dir.join("blobs"));
     let started = flink_node::start_persistent_node(
         config,
@@ -185,7 +198,21 @@ async fn run(o: Options) {
         node.handle.peer_id()
     );
     print_addresses(&node.handle, o.public_host.as_deref()).await;
-    join_network(&node.handle, o.bootstrap).await;
+    let mut others = o.bootstrap;
+    others.extend(start.into_iter().take(4));
+    others.retain(|(p, _)| *p != node.handle.peer_id());
+    join_network(&node.handle, others.clone()).await;
+    // Nobody was there, or everybody left: try again from time to time.
+    let net = node.handle.clone();
+    let rejoin = tokio::spawn(async move {
+        loop {
+            let random = flink_crypto::random_array::<1>().map_or(128, |[b]| u64::from(b));
+            tokio::time::sleep(std::time::Duration::from_secs(180 + random)).await;
+            if !others.is_empty() && net.direct_peers().await.is_empty() {
+                join_network(&net, others.clone()).await;
+            }
+        }
+    });
     if let (Some(u), Some(bytes)) = (&updates, &o.manifest) {
         let mut state = u.state();
         if let Err(e) = accept_file(&mut state, bytes, now_unix()) {
@@ -209,6 +236,7 @@ async fn run(o: Options) {
         wait_for_end().await;
         false
     };
+    rejoin.abort();
     node.handle.shutdown().await;
     if restart {
         let program = installed.or_else(|| std::env::current_exe().ok());
@@ -266,6 +294,19 @@ async fn wait_for_end() {
         return;
     }
     let _ = tokio::signal::ctrl_c().await;
+}
+
+/// Half of the files this process may open: a connection takes one, and disk and call relay need
+/// some too.
+fn default_connections() -> u32 {
+    let limits = std::fs::read_to_string("/proc/self/limits").unwrap_or_default();
+    let files = limits
+        .lines()
+        .find_map(|l| l.strip_prefix("Max open files"))
+        .and_then(|l| l.split_whitespace().next())
+        .and_then(|n| n.parse::<u32>().ok())
+        .unwrap_or(1024);
+    (files / 2).clamp(128, 4000)
 }
 
 /// A size argument in MiB as bytes.

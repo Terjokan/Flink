@@ -26,6 +26,8 @@ pub enum UiError {
     BadUpdate,
     /// This key is not one of the nine in this build.
     KeyNotInSet,
+    /// Files would show the address of this device to those who keep them.
+    AnonymousFiles,
     Failed,
 }
 
@@ -47,6 +49,7 @@ impl UiError {
             Self::CodeInUse => "code_in_use",
             Self::BadUpdate => "bad_update",
             Self::KeyNotInSet => "key_not_in_set",
+            Self::AnonymousFiles => "anonymous_files",
             Self::Failed => "failed",
         }
     }

@@ -16,8 +16,12 @@ flink-mailbox = { workspace = true }
 flink-registry = { workspace = true }
 flink-turn = { workspace = true }
 flink-types = { workspace = true }
+flink-crypto = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 
 [lib]
 path = "src/lib.rs"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }

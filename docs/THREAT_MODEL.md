@@ -25,6 +25,9 @@ docs/DECISIONS.md (D-n).
 6. **Supply chain attacker**: compromised dependency, build machine or release key.
 7. **Device thief** with the locked device.
 
+8. **Takeover**: somebody who runs a large part of the members.
+9. **Flooding**: somebody who wants to make members or the network unusable.
+
 Out of scope: an attacker who controls the unlocked device or its OS (malware, keylogger),
 a recipient who copies or screenshots content, and physical attacks on running devices.
 
@@ -128,6 +131,33 @@ a recipient who copies or screenshots content, and physical attacks on running d
   view holds the open chat as text, and an administrator, or on Windows any program of the
   same user, can read it (OQ-055). Locking is the protection that holds.
 
+### Takeover (8)
+Measured with `flink-sim takeover`, attacks in `crates/flink-node/tests/attacks.rs`.
+
+| Attacker runs | sees both ends of a packet (anonymous mode) | people it ever succeeds with | random messages lost |
+| --- | --- | --- | --- |
+| 5 % | 0.3 % | 10 % | 0 % |
+| 10 % | 1 % | 19 % | 0 % |
+| 20 % | 4 % | 36 % | 0 % |
+| 33 % | 11 % | 55 % | 0 % |
+| 50 % | 25 % | 75 % | 0 % |
+| 80 % | 64 % | 96 % | 1.2 % |
+
+- Content stays secret in every case, also at 100 %. Updates need five of nine keys, which has nothing
+  to do with the number of members.
+- "Both ends" means that a last station sees which mailbox is asked for and a first one sees an
+  address, and that both compare times. Neither the name nor the content is in it.
+- A single mailbox can be surrounded from five /16 networks (OQ-074).
+- Whoever sees all lines at once can compare amounts and times (OQ-073).
+
+### Flooding (9)
+- Connections per address and per time are limited before any computing; requests per peer have a
+  budget; a busy member sends people on (D-091). One request through onion packets reaches at most 24
+  members. A member never connects to an address a stranger names for it (D-089, `is_own`), so the
+  network cannot be aimed at third parties.
+- Limit: a very large flood fills the line itself; then only the other members help, which hold the
+  same envelopes.
+
 ## Metadata
 
 Visible to the network and not hidden by Flink v1:
@@ -145,7 +175,9 @@ Visible to the network and not hidden by Flink v1:
   address; the invite screen lists them first. Whoever gets an invite learns the addresses in it,
   which can include the inviter's own address when they host.
 - Members that take or hand out an envelope see the IP address on the other end, not who it is and
-  not what it says. Hiding this too is OQ-068.
+  not what it says. In anonymous mode (D-093) they see only another member. Then nobody who takes
+  part in the packet knows both address and mailbox. Calls are an exception: the relay sees both
+  addresses.
 - Helping (D-088) opens TCP and UDP ports on the computer and at the router (D-089) and is on by
   default on computers. The address is then known as one of a member.
 - Relays that introduce two devices (D-087) see both addresses and the time.

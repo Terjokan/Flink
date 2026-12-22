@@ -107,6 +107,7 @@ Defined in `crates/flink-net`.
 | Mailbox | 3 | 64 KiB + 1 KiB | 64 x 64 KiB + 4 KiB | full nodes |
 | Registry | 4 | 64 KiB + 1 KiB | 1 MiB | registry nodes |
 | Manifest | 5 | 64 KiB + 1 KiB | 1 MiB | nobody (manifests use the DHT, section 17) |
+| Onion | 7 | 72 KiB | 72 KiB | packets over several members (section 18); empty: ask for the key |
 | Blob | 6 | 1 MiB + 16 + 1 KiB | 1 MiB + 16 + 128 KiB | blob relays; clients answer `get`/`index` only |
 
 - Handshake (`handshake.rs`, D-024): the initiator sends `HandshakeHello { offered_versions,
@@ -512,3 +513,21 @@ download marker is a placeholder (OQ-022); saved paths are forgotten on restart 
   (`current_manifest`); it is the only object of the old set that still counts afterwards.
 - Every rotation has its own DHT record, named after the set it replaces. Clients follow the chain
   before they look for a manifest, keep the last 16 rotations and publish them again.
+
+## 18. Onion packets (D-093)
+
+- An empty Onion request returns `OnionKey { x25519_public, kyber_public, expires }`. A member makes
+  a new pair every 6 hours (or after 100,000 packets) and accepts the one before it as well.
+- A packet has 24 KiB or 72 KiB. Per station: X25519 key (33), Kyber-1024 ciphertext (1569), tag (16),
+  then the body encrypted with ChaCha20-Poly1305: 64 bytes route (1 forward or 2 here, length, peer
+  id) and the next packet or, at the last station, a 4 byte length, the content and zeros.
+- Keys: HKDF-SHA-256 over both shared secrets, context `flink/v1/onion`, info = key exchange bytes and
+  the public keys of the station; 96 bytes: forward, filler, reply. Each is used once, nonce zero.
+- A station removes 1682 bytes in front and adds as many from the filler key stream at the end. The
+  maker calculates these bytes in advance so that every tag covers the whole packet.
+- The answer has the length of the packet. The last station seals it with its reply key, the others
+  XOR their reply key stream over it. A failure on the way becomes random bytes of that length.
+- `OnionRequest`: `ask` (mailbox requests Create, Put, Auth, Probe to at most 24 members), `closest`,
+  `get_record`, `put_record`, `nothing`. Every other mailbox request is refused there.
+- Marks (hash of the key exchange) of opened packets are kept as long as the key; a second one is
+  dropped. At most 256 packets at the same time.

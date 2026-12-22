@@ -85,6 +85,8 @@ message MailboxRequest {
     MailboxWatch watch = 6;
     // Asks for permission to use the call relay of this server (D-083).
     bool relay_ticket = 7;
+    // Asks how busy this member is and where else to go (D-091).
+    bool load = 8;
   }
 }
 
@@ -95,6 +97,9 @@ message MailboxResponse {
   // Answer to a watch: hints of the envelopes that were not seen yet.
   repeated bytes hints = 4;
   RelayTicket relay = 5;
+  // Answer to `load`: whether to go elsewhere, and addresses of other members.
+  bool busy = 6;
+  repeated bytes members = 7;
 }
 
 // Permission to use a call relay (TURN over UDP) for some hours.

@@ -14,6 +14,7 @@ mod flink_client_files;
 mod registry_gossip;
 mod release_check;
 mod release_files;
+mod veil;
 
 pub use core_error::CoreError;
 pub use flink_client::{FlinkClient, SharedBlobs, now_unix, presence_key};

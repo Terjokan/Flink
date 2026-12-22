@@ -181,6 +181,10 @@ impl MailboxHolder {
         self.mailboxes.values().map(|m| m.envelopes.len()).sum()
     }
 
+    pub fn has_mailbox(&self, id: &[u8]) -> bool {
+        id32(id).is_ok_and(|id| self.mailboxes.contains_key(&id))
+    }
+
     pub fn has_envelope(&self, mailbox_id: &[u8; 32], id: &[u8; 32]) -> bool {
         self.mailboxes
             .get(mailbox_id)
@@ -574,8 +578,10 @@ impl MailboxHolder {
                         ..Default::default()
                     })
             }
-            // Answered by the daemon, which runs the relay.
-            Some(Request::RelayTicket(_)) | None => fail(MailboxError::Malformed),
+            // Answered by the daemon, which runs the relay and knows the network.
+            Some(Request::RelayTicket(_) | Request::Load(_)) | None => {
+                fail(MailboxError::Malformed)
+            }
         }
     }
 }

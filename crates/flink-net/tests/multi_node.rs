@@ -335,3 +335,65 @@ async fn helper_becomes_a_member() {
     helper.set_external(outside, false).await;
     assert!(is_member(false).await, "did not leave");
 }
+
+/// A busy server names other members, lets newcomers stay only for a moment, and refuses
+/// connections once it is full. It can still dial others itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn busy_server_sends_newcomers_on() {
+    let small = |dht: bool| {
+        let mut cfg = NetConfig::new(
+            identity::Keypair::generate_ed25519(),
+            vec!["/ip4/127.0.0.1/tcp/0".parse().unwrap()],
+        );
+        cfg.pow_bits = BITS;
+        cfg.max_peers_per_ip_range = 1000;
+        cfg.dht_server = dht;
+        cfg.max_connections = 8; // seven places for others, busy with six
+        cfg
+    };
+    let mut server_cfg = small(true);
+    server_cfg.relay_server = true;
+    let (server, _rx) = start_node(server_cfg).await.unwrap();
+    sleep(Duration::from_millis(200)).await;
+    let addr = server.listen_addrs().await.unwrap().pop().unwrap();
+    let mut kept = Vec::new();
+    let mut join = async |cfg: NetConfig| {
+        let (h, rx) = start_node(cfg).await.unwrap();
+        kept.push(rx);
+        let up = h.dial(addr.clone()).await.is_ok()
+            && timeout(Duration::from_secs(5), h.handshake(server.peer_id()))
+                .await
+                .is_ok_and(|r| r.is_ok());
+        (h, up)
+    };
+    let (member, up) = join(small(true)).await;
+    assert!(up);
+    let outside: Multiaddr = "/ip4/11.0.0.1/tcp/4001".parse().unwrap();
+    member.set_external(outside, true).await;
+    let mut early = Vec::new();
+    for _ in 0..4 {
+        let (h, up) = join(small(false)).await;
+        assert!(up);
+        early.push(h);
+    }
+    sleep(Duration::from_millis(500)).await;
+    assert!(!server.load().await.busy);
+    let (late, up) = join(small(false)).await;
+    assert!(up);
+    let load = server.load().await;
+    assert!(load.busy);
+    assert!(load.members[0].to_string().starts_with("/ip4/11.0.0.1/"));
+    let (_seventh, up) = join(small(false)).await;
+    assert!(up);
+    let (_eighth, up) = join(small(false)).await;
+    assert!(!up, "more connections than places");
+    // The time of the late one ends; whoever was there before stays.
+    let gone = async {
+        while late.is_direct(server.peer_id()).await {
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    timeout(Duration::from_secs(30), gone).await.unwrap();
+    assert!(early[0].is_direct(server.peer_id()).await);
+    assert!(member.is_direct(server.peer_id()).await);
+}

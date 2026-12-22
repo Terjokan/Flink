@@ -13,7 +13,7 @@ mod relay_server;
 mod wire;
 
 pub use relay_client::RelayClient;
-pub use relay_server::{RelayServer, TICKET_SECS, Ticket};
+pub use relay_server::{HELPER_CLIENTS, RelayServer, SERVER_CLIENTS, TICKET_SECS, Ticket};
 
 /// Larger UDP packets than any network lets through in one piece.
 pub const MAX_PACKET: usize = 1600;

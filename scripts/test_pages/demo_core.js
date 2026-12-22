@@ -14,7 +14,7 @@
   const s = {
     account: filled,
     locked: start === "locked",
-    settings: { lang: "", big_text: "0", theme: "dark", photo_notice_seen: "0", hide_my_ip: "0", help_network: "1", open_router: "1", retention_days: "0", requests: "1", previews: "0", auto_lock: "0", auto_update: "1", call_noise: "strong" },
+    settings: { lang: "", big_text: "0", theme: "dark", photo_notice_seen: "0", hide_my_ip: "0", anonymous: "0", help_network: "1", open_router: "1", retention_days: "0", requests: "1", previews: "0", auto_lock: "0", auto_update: "1", call_noise: "strong" },
     password: start === "locked" ? "correct horse" : "",
     update: { enabled: true, version: "0.1.0", latest: null, phase: "current", stale: false },
     release: { enabled: true, version: "0.1.0", latest: null, platforms: ["linux-x86_64", "windows-x86_64", "android-aarch64", "linux-x86_64-server"], publicKey: null, keyNumber: null, draft: null, keys: { set: 0, since: null, old: false, renewals: [], signers: [], needed: 5, signedByMe: false } },

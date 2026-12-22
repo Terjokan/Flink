@@ -14,6 +14,7 @@ mod hashes;
 mod hybrid_signing_key;
 mod hybrid_verifying_key;
 mod kdf;
+mod onion;
 mod os_rng;
 mod password_key;
 mod prekey_bundle;
@@ -39,6 +40,10 @@ pub use hashes::{ArtifactHasher, account_id, blake3_hash, ct_eq, sha3_256, sha25
 pub use hybrid_signing_key::HybridSigningKey;
 pub use hybrid_verifying_key::HybridVerifyingKey;
 pub use kdf::{hkdf_sha256, hkdf_sha256_32};
+pub use onion::{
+    ONION_HOPS, ONION_LARGE, ONION_SMALL, OnionOpener, OnionReply, OnionSecret, OnionStep, OnionTo,
+    onion_answer_capacity, onion_capacity, wrap_onion,
+};
 pub use os_rng::{create_rng, random_array};
 pub use password_key::{ARGON2_LANES, ARGON2_MEMORY_KIB, ARGON2_PASSES, derive_password_key};
 pub use prekey_bundle::{PrekeyBundleInfo, verify_prekey_bundle};

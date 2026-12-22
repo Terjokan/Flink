@@ -177,7 +177,7 @@ export function callScreen(peer: string, name: string, offer: CallEvent | null, 
       return stop(app, false, t("call.unsupported"));
     }
     const settings = await app.core.call("get_settings", {});
-    relayOnly = settings["hide_my_ip"] === "1" || (offer?.relayOnly ?? false);
+    relayOnly = settings["hide_my_ip"] === "1" || settings["anonymous"] === "1" || (offer?.relayOnly ?? false);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: microphoneWish(settings["call_noise"] ?? "strong") });
       if (ended) return stream.getTracks().forEach((tr) => tr.stop());

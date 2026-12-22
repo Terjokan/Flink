@@ -3,10 +3,13 @@ use libp2p::swarm::behaviour::toggle::Toggle;
 use libp2p::{autonat, dcutr, identify, kad, ping, relay, request_response};
 
 use crate::FrameCodec;
+use crate::door_keeper::DoorKeeper;
 
 /// Everything a Flink node speaks. Relay server only on servers and helping apps.
 #[derive(NetworkBehaviour)]
 pub struct FlinkBehaviour {
+    /// First, so that nothing else is done for whoever is turned away.
+    pub door: DoorKeeper,
     pub limits: libp2p_connection_limits::Behaviour,
     pub identify: identify::Behaviour,
     pub ping: ping::Behaviour,

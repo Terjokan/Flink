@@ -5,12 +5,14 @@ use flink_store::{Store, Table};
 use crate::{ChatError, Messenger};
 
 /// Keys the UI may read and write, with their default values.
-pub const UI_SETTINGS: [(&str, &str); 20] = [
+pub const UI_SETTINGS: [(&str, &str); 21] = [
     ("lang", ""),
     ("big_text", "0"),
     ("theme", "dark"),
     ("photo_notice_seen", "0"),
     ("hide_my_ip", "0"),
+    // Everything travels over three members; nobody learns who asks for what (D-093).
+    ("anonymous", "0"),
     // This computer carries messages of others while it runs (D-088).
     ("help_network", "1"),
     // Ask the router at home to let connections in (D-089).

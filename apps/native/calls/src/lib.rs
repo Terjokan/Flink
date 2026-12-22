@@ -333,7 +333,7 @@ mod tests {
     fn through_a_relay() {
         let (to, from) = channel();
         std::thread::spawn(move || {
-            let mut relay = flink_turn::RelayServer::new().expect("relay");
+            let mut relay = flink_turn::RelayServer::new(8).expect("relay");
             let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("socket");
             let _ = to.send((
                 socket.local_addr().expect("address"),

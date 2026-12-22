@@ -8,13 +8,13 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use flink_chat::MAX_INVITE_SERVERS;
 use flink_mailbox::BlobHolderConfig;
 use flink_net::{
     Door, Multiaddr, NetConfig, NodeHandle, PeerId, PortMapper, Protocol, Reach, RpcKind, identity,
-    quic_twin,
+    quic_twin, spread, start_servers,
 };
 use flink_node::{FullNode, start_persistent_node};
 use flink_store::{SqlStore, Store, Table};
@@ -28,16 +28,28 @@ const HOST_KEY: &[u8] = b"desktop:host_node_key";
 const HOST_PORTS: std::ops::RangeInclusive<u16> = 4001..=4010;
 /// Quotas of the server inside the app: sealed messages and file chunks, both on disk.
 const HOST_MAILBOX_QUOTA: u64 = 128 << 20;
+const HOST_CONNECTIONS: u32 = 256;
 const HOST_BLOB_QUOTA: u64 = 2 << 30;
 const CHECK_EVERY: Duration = Duration::from_secs(5);
 /// Time one server gets to answer.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(6);
-/// Time for a relay ticket: a call waits for it.
+/// Members asked for a call relay, and the time they get: a call waits for it.
+const RELAYS_ASKED: usize = 8;
 const TICKET_TIMEOUT: Duration = Duration::from_secs(2);
 /// QUIC lets routers be passed (D-087); after this time TCP is tried.
 const QUIC_TIMEOUT: Duration = Duration::from_secs(1);
-/// Relays asked to keep a place for this device.
-const PLACES: usize = 3;
+/// A server that does not answer is asked again after a while, each time later. Every wait is
+/// partly random: otherwise all apps would knock at the same moment when a server returns.
+const FIRST_WAIT: Duration = Duration::from_secs(2);
+const LONGEST_WAIT: Duration = Duration::from_secs(300);
+/// A connection that held this long counts as good.
+const STEADY: Duration = Duration::from_secs(60);
+/// How often a member is asked how busy it is and whom else it knows, and how long a busy one
+/// is left alone.
+const ASK_LOAD: Duration = Duration::from_secs(600);
+const LEAVE_ALONE: Duration = Duration::from_mins(30);
+/// Start servers asked while there are few connections.
+const STARTERS: usize = 2;
 /// Members remembered as a way into the network when no server answers, and how many of them
 /// are tried at a time.
 const MAX_MEMBERS: usize = 32;
@@ -167,6 +179,12 @@ impl NetworkSettings {
 struct Links {
     targets: Vec<Server>,
     members: Vec<Server>,
+    /// Members others told us about, not tried yet.
+    heard: Vec<Server>,
+    /// Members built into the app (D-092), for whoever knows nobody.
+    start: Vec<Server>,
+    /// Reachable, but with enough to do.
+    full: HashMap<PeerId, Instant>,
     /// Where the node inside the app can be reached.
     helper: Reach,
     up: HashMap<PeerId, bool>,
@@ -205,6 +223,100 @@ pub async fn connect(net: &NodeHandle, (peer, addr): &Server) -> bool {
         .unwrap_or(false)
 }
 
+/// Between one half and one and a half times `d`.
+fn about(d: Duration) -> Duration {
+    let random = flink_crypto::random_array::<1>().map_or(128, |[b]| b);
+    d.mul_f64(0.5 + f64::from(random) / 255.0)
+}
+
+/// When to try a server again.
+struct Patience {
+    wait: Duration,
+    next: Instant,
+    up_since: Option<Instant>,
+}
+
+#[derive(Default)]
+struct Patiences(HashMap<PeerId, Patience>);
+
+impl Patiences {
+    fn due(&self, p: &PeerId) -> bool {
+        self.0.get(p).is_none_or(|x| x.next <= Instant::now())
+    }
+
+    fn worked(&mut self, p: PeerId) {
+        let now = Instant::now();
+        let x = self.0.entry(p).or_insert(Patience {
+            wait: FIRST_WAIT,
+            next: now,
+            up_since: None,
+        });
+        if x.up_since.get_or_insert(now).elapsed() > STEADY {
+            x.wait = FIRST_WAIT;
+        }
+    }
+
+    /// Not reached, or lost.
+    fn failed(&mut self, p: PeerId) {
+        let now = Instant::now();
+        let x = self.0.entry(p).or_insert(Patience {
+            wait: FIRST_WAIT,
+            next: now,
+            up_since: None,
+        });
+        x.up_since = None;
+        x.next = now.checked_add(about(x.wait)).unwrap_or(now);
+        x.wait = x.wait.saturating_mul(2).min(LONGEST_WAIT);
+    }
+
+    fn was_up(&self, p: &PeerId) -> bool {
+        self.0.get(p).is_some_and(|x| x.up_since.is_some())
+    }
+
+    /// Of `wanted` those to connect to now. Notices connections that were lost.
+    async fn select(&mut self, net: &NodeHandle, wanted: Vec<Server>) -> Vec<Server> {
+        let connected = net.direct_peers().await;
+        let mut lost: Vec<PeerId> = Vec::new();
+        for (p, _) in &wanted {
+            if self.was_up(p) && !connected.contains(p) && !lost.contains(p) {
+                lost.push(*p);
+            }
+        }
+        for p in lost {
+            self.failed(p);
+        }
+        let now = |(p, _): &Server| connected.contains(p) || self.due(p);
+        wanted.into_iter().filter(now).collect()
+    }
+
+    fn learn(&mut self, results: HashMap<PeerId, bool>) {
+        for (p, up) in results {
+            if up {
+                self.worked(p);
+            } else {
+                self.failed(p);
+            }
+        }
+    }
+}
+
+/// Asks a member how busy it is and where else to go.
+async fn ask_load(net: &NodeHandle, peer: PeerId) -> Option<(bool, Vec<Server>)> {
+    let request = encode_canonical(&pb::MailboxRequest {
+        request: Some(pb::mailbox_request::Request::Load(true)),
+    });
+    let answer = net.request(peer, RpcKind::Mailbox, request);
+    let answer = tokio::time::timeout(TICKET_TIMEOUT, answer).await.ok()?;
+    let answer = decode_limited::<pb::MailboxResponse>(&answer.ok()?).ok()?;
+    let members = answer.members.into_iter().filter_map(|m| {
+        let a = Multiaddr::try_from(m).ok()?;
+        // Whoever invents members must not lead us to the mail or web server of somebody.
+        let ordinary = matches!(door(&a)?, Door::Tcp(p) | Door::Udp(p) if p >= 1024);
+        parse_server(&a.to_string()).filter(|_| ordinary && !is_loopback(&a))
+    });
+    Some((answer.busy, members.collect()))
+}
+
 /// Asks a server for permission to use its call relay.
 async fn relay_ticket(net: &NodeHandle, (peer, addr): &Server) -> Option<pb::CallRelay> {
     let mut parts = addr.iter();
@@ -236,7 +348,11 @@ async fn relay_ticket(net: &NodeHandle, (peer, addr): &Server) -> Option<pb::Cal
 }
 
 /// Tries every address at the same time; a server is up when one of its addresses answers.
-async fn connect_all(net: &NodeHandle, links: &SharedLinks, targets: Vec<Server>) {
+async fn connect_all(
+    net: &NodeHandle,
+    links: &SharedLinks,
+    targets: Vec<Server>,
+) -> HashMap<PeerId, bool> {
     let mut tasks = tokio::task::JoinSet::new();
     let mut result: HashMap<PeerId, bool> = targets.iter().map(|(p, _)| (*p, false)).collect();
     for server in targets {
@@ -250,49 +366,110 @@ async fn connect_all(net: &NodeHandle, links: &SharedLinks, targets: Vec<Server>
             result.insert(peer, true);
         }
     }
-    for (peer, _) in result.into_iter().filter(|(_, up)| !up) {
-        note(links, peer, false);
+    for (peer, _) in result.iter().filter(|(_, up)| !**up) {
+        note(links, *peer, false);
     }
+    result
 }
 
-/// The servers, and members when there are few connections.
+/// The servers that have time for us, and when there are few connections, members as well.
 fn to_connect(links: &SharedLinks, check: u32) -> Vec<Server> {
-    let Ok(l) = links.lock() else {
+    let Ok(mut l) = links.lock() else {
         return Vec::new();
     };
+    l.full.retain(|_, until| *until > Instant::now());
     let is_up = |(p, _): &&Server| l.up.get(p) == Some(&true);
+    let free = |(p, _): &&Server| !l.full.contains_key(p);
     let few = l.up.values().filter(|up| **up).count() < ENOUGH_LINKS;
-    let more = if few && check.is_multiple_of(MEMBERS_EVERY) {
-        MEMBERS_TRIED
-    } else {
-        0
-    };
-    let tried = l.members.iter().filter(|m| !is_up(m)).take(more);
-    let mut all = l.targets.clone();
-    all.extend(l.members.iter().filter(is_up).chain(tried).cloned());
+    let search = few && check.is_multiple_of(MEMBERS_EVERY);
+    let mut all: Vec<Server> = l.targets.iter().filter(free).cloned().collect();
+    let known = l.members.iter().chain(&l.heard);
+    all.extend(known.clone().filter(is_up).cloned());
+    if search {
+        let new = |s: &&Server| free(s) && !is_up(s);
+        all.extend(known.filter(new).take(MEMBERS_TRIED).cloned());
+        all.extend(l.start.iter().filter(new).take(STARTERS).cloned());
+    }
     all
+}
+
+/// Asks new connections how busy they are, remembers whom they know, and leaves busy ones as
+/// soon as there are enough others.
+async fn balance(net: &NodeHandle, links: &SharedLinks, asked: &mut HashMap<PeerId, Instant>) {
+    asked.retain(|_, next| *next > Instant::now());
+    let up: Vec<PeerId> = links.lock().map_or_else(
+        |_| Vec::new(),
+        |l| {
+            let up = l.up.iter().filter(|(p, up)| **up && !asked.contains_key(p));
+            up.map(|(p, _)| *p).collect()
+        },
+    );
+    let mut answers = tokio::task::JoinSet::new();
+    for peer in up {
+        if let Some(next) = Instant::now().checked_add(about(ASK_LOAD)) {
+            asked.insert(peer, next);
+        }
+        let net = net.clone();
+        answers.spawn(async move { (peer, ask_load(&net, peer).await) });
+    }
+    let mut leave = Vec::new();
+    while let Some(done) = answers.join_next().await {
+        let Ok((peer, Some((busy, members)))) = done else {
+            continue;
+        };
+        let Ok(mut l) = links.lock() else { return };
+        for m in members {
+            let known = l.members.iter().chain(&l.heard).chain(&l.targets);
+            if m.0 != net.peer_id() && !known.clone().any(|(p, _)| *p == m.0) {
+                l.heard.insert(0, m);
+            }
+        }
+        l.heard.truncate(MAX_MEMBERS);
+        let others = l.up.iter().filter(|(p, up)| **up && **p != peer).count();
+        if busy
+            && others >= ENOUGH_LINKS
+            && let Some(until) = Instant::now().checked_add(about(LEAVE_ALONE))
+        {
+            l.full.insert(peer, until);
+            l.up.remove(&peer);
+            leave.push(peer);
+        } else if busy {
+            // Asked again soon: there may be others by then.
+            asked.remove(&peer);
+        }
+    }
+    for peer in leave {
+        net.disconnect(peer).await;
+    }
 }
 
 async fn keep_linked(net: NodeHandle, links: SharedLinks) {
     let mut check = 0u32;
+    let mut patience = Patiences::default();
+    let mut asked = HashMap::new();
     loop {
-        connect_all(&net, &links, to_connect(&links, check)).await;
+        let wanted = to_connect(&links, check);
+        let now = patience.select(&net, wanted.clone()).await;
+        for (p, _) in wanted.iter().filter(|w| !now.contains(w)) {
+            note(&links, *p, false);
+        }
+        patience.learn(connect_all(&net, &links, now).await);
+        balance(&net, &links, &mut asked).await;
         check = check.wrapping_add(1);
-        let relays = if net.is_private() {
+        let mut relays: Vec<Server> = if net.is_private() {
             Vec::new()
         } else {
             links.lock().map_or_else(
                 |_| Vec::new(),
                 |l| {
-                    let known = l.targets.iter().chain(&l.members);
-                    known
-                        .filter(|(p, _)| l.up.get(p) == Some(&true))
-                        .take(PLACES)
-                        .map(|(_, a)| a.clone())
-                        .collect()
+                    let known = l.targets.iter().chain(&l.members).chain(&l.heard);
+                    let up = known.filter(|(p, _)| l.up.get(p) == Some(&true));
+                    up.cloned().collect()
                 },
             )
         };
+        spread(&net.peer_id(), &mut relays);
+        let relays = relays.into_iter().map(|(_, a)| a).collect();
         let _ = net.reserve(relays).await;
         tokio::time::sleep(CHECK_EVERY).await;
     }
@@ -307,20 +484,35 @@ async fn keep_helping(
 ) {
     let mut opened: Vec<Multiaddr> = Vec::new();
     let mut joined = false;
+    let mut patience = Patiences::default();
     loop {
-        let known: Vec<Server> = links
+        let mut known: Vec<Server> = links
             .lock()
             .map(|l| {
-                let members = l.members.iter().take(MEMBERS_TRIED);
-                l.targets.iter().chain(members).cloned().collect()
+                let members = l.members.iter().chain(&l.heard).take(MEMBERS_TRIED);
+                let start = l.start.iter().take(STARTERS);
+                l.targets
+                    .iter()
+                    .chain(members)
+                    .chain(start)
+                    .cloned()
+                    .collect()
             })
             .unwrap_or_default();
+        known.retain(|(p, _)| *p != node.peer_id());
+        let known = patience.select(&node, known).await;
         let mut tasks = tokio::task::JoinSet::new();
-        for server in known.into_iter().filter(|(p, _)| *p != node.peer_id()) {
+        for server in known {
             let node = node.clone();
-            tasks.spawn(async move { connect(&node, &server).await });
+            tasks.spawn(async move { (server.0, connect(&node, &server).await) });
         }
-        if tasks.join_all().await.contains(&true) && !joined {
+        let mut results: HashMap<PeerId, bool> = HashMap::new();
+        for (p, up) in tasks.join_all().await {
+            *results.entry(p).or_default() |= up;
+        }
+        let any = results.values().any(|up| *up);
+        patience.learn(results);
+        if any && !joined {
             joined = node.bootstrap().await.is_ok();
         }
         let now = outside(router.as_deref(), port);
@@ -446,6 +638,8 @@ async fn start_hosted(
         // Joins the table of members once it can be reached from outside.
         config.dht_server = false;
         config.volunteer = true;
+        // A router at home cannot remember connections without end.
+        config.max_connections = HOST_CONNECTIONS;
         let blobs = BlobHolderConfig::new(HOST_BLOB_QUOTA);
         let dir = data.join("host");
         match start_persistent_node(
@@ -491,6 +685,11 @@ impl Network {
             None => None,
         };
         let links = SharedLinks::default();
+        if fixed.is_empty()
+            && let Ok(mut l) = links.lock()
+        {
+            l.start = start_servers(&net.peer_id());
+        }
         let task = tokio::spawn(keep_linked(net.clone(), links.clone()));
         let mut this = Self {
             net,
@@ -514,6 +713,16 @@ impl Network {
     }
 
     /// Hands over the server inside the app, so that it outlives this account session.
+    /// The member node inside the app, and whether others can reach it.
+    pub fn member_node(&self) -> Option<(NodeHandle, bool)> {
+        let h = self.hosted.as_ref()?;
+        let reached = self
+            .links
+            .lock()
+            .is_ok_and(|l| !l.helper.external.is_empty());
+        Some((h.node.handle.clone(), reached))
+    }
+
     pub fn take_hosted(&mut self) -> Option<Hosted> {
         self.hosted.take()
     }
@@ -659,6 +868,7 @@ impl Network {
         if let Ok(mut l) = self.links.lock() {
             let members = &self.settings.members;
             l.up.retain(|p, _| targets.iter().chain(members).any(|(t, _)| t == p));
+            l.full.clear();
             l.targets = targets;
             l.members.clone_from(members);
         }
@@ -689,7 +899,8 @@ impl Network {
     }
 
     async fn wait_online(&self, patience: Duration) {
-        let any_target = self.links.lock().is_ok_and(|l| !l.targets.is_empty());
+        let any = |l: &Links| !l.targets.is_empty() || !l.start.is_empty();
+        let any_target = self.links.lock().is_ok_and(|l| any(&l));
         let waited = async {
             while any_target && !self.is_online() {
                 tokio::time::sleep(Duration::from_millis(50)).await;
@@ -700,16 +911,16 @@ impl Network {
 
     /// Call relays of the servers that are up, one entry for each of their addresses.
     pub async fn call_relays(&self) -> Vec<pb::CallRelay> {
-        let up: Vec<Server> = self.links.lock().map_or_else(
+        let mut up: Vec<Server> = self.links.lock().map_or_else(
             |_| Vec::new(),
             |l| {
-                l.targets
-                    .iter()
-                    .filter(|(p, _)| l.up.get(p) == Some(&true))
-                    .cloned()
-                    .collect()
+                let known = l.targets.iter().chain(&l.members).chain(&l.heard);
+                let up = known.filter(|(p, _)| l.up.get(p) == Some(&true));
+                up.cloned().collect()
             },
         );
+        spread(&self.net.peer_id(), &mut up);
+        up.truncate(RELAYS_ASKED);
         // Others reach the server in this app under its other addresses.
         let own = self
             .hosted_addrs()
@@ -774,7 +985,7 @@ impl Network {
         if found.iter().any(|(p, _)| Some(*p) == own) {
             return Ok(true);
         }
-        connect_all(&self.net, &self.links, found.clone()).await;
+        let _ = connect_all(&self.net, &self.links, found.clone()).await;
         let up = |l: &SharedLinks, p: &PeerId| {
             l.lock()
                 .is_ok_and(|l| l.up.get(p).copied().unwrap_or(false))
@@ -870,9 +1081,14 @@ impl Network {
 
     /// Servers to put into an invite: our own first, then the ones we use. Loopback addresses
     /// help nobody else and are left out unless there is nothing else (tests on one computer).
-    pub fn for_invites(&self) -> Vec<String> {
-        let all: Vec<Multiaddr> = self
-            .hosted_addrs()
+    /// Whoever is anonymous never names this computer.
+    pub fn for_invites(&self, anonymous: bool) -> Vec<String> {
+        let own = if anonymous {
+            Vec::new()
+        } else {
+            self.hosted_addrs()
+        };
+        let all: Vec<Multiaddr> = own
             .into_iter()
             .chain(self.settings.servers.iter().map(|(_, a)| a.clone()))
             .chain(self.fixed.iter().map(|(_, a)| a.clone()))
@@ -892,7 +1108,13 @@ impl Network {
     }
 
     pub fn status(&self) -> Value {
-        let up = self.links.lock().map(|l| l.up.clone()).unwrap_or_default();
+        // A server that sent us on because it is busy does work.
+        let up = self.links.lock().map(|l| {
+            let mut up = l.up.clone();
+            up.extend(l.full.keys().map(|p| (*p, true)));
+            up
+        });
+        let up = up.unwrap_or_default();
         let mut servers: Vec<Value> = Vec::new();
         let mut seen: Vec<PeerId> = Vec::new();
         for (list, removable) in [(&self.fixed, false), (&self.settings.servers, true)] {
@@ -955,6 +1177,27 @@ mod tests {
         ] {
             assert!(parse_server(&bad).is_none(), "{bad}");
         }
+    }
+
+    #[test]
+    fn waits_grow_and_differ() {
+        let (p, mut x) = (PeerId::random(), Patiences::default());
+        assert!(x.due(&p));
+        for _ in 0..12 {
+            x.failed(p);
+        }
+        assert!(!x.due(&p));
+        assert_eq!(x.0[&p].wait, LONGEST_WAIT);
+        let waits: Vec<Duration> = (0..50).map(|_| about(LONGEST_WAIT)).collect();
+        assert!(waits.iter().any(|w| *w != waits[0]));
+        assert!(
+            waits
+                .iter()
+                .all(|w| *w >= LONGEST_WAIT / 2 && *w <= LONGEST_WAIT * 3 / 2)
+        );
+        // One that answers for a moment again and again is no reason to hurry.
+        x.worked(p);
+        assert_eq!(x.0[&p].wait, LONGEST_WAIT);
     }
 
     #[test]

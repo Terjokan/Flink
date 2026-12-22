@@ -285,6 +285,100 @@ async fn scenario() {
     assert!(alice.messenger().outbox().await.unwrap().is_empty());
 }
 
+/// Anonymous mode: contact, messages both ways and receipts, without the two ever connecting,
+/// and without either of them asking a holder by itself.
+#[test]
+fn anonymous_from_first_contact_on() {
+    let t = std::thread::Builder::new()
+        .stack_size(flink_core::STACK_SIZE)
+        .spawn(|| flink_core::create_runtime().unwrap().block_on(anonymous()))
+        .unwrap();
+    t.join().unwrap();
+}
+
+/// Like the app: looks for mail and empties the outbox until `pred` holds.
+async fn run_until(
+    a: &mut FlinkClient<SqlStore>,
+    b: &mut FlinkClient<SqlStore>,
+    what: &str,
+    pred: impl Fn(&[ChatEvent], &[ChatEvent]) -> bool,
+) {
+    let (mut of_a, mut of_b) = (Vec::new(), Vec::new());
+    for _ in 0..900 {
+        of_a.extend(a.receive(now_unix()).await.unwrap());
+        of_b.extend(b.receive(now_unix()).await.unwrap());
+        a.retry_outbox(now_unix()).await.unwrap();
+        b.retry_outbox(now_unix()).await.unwrap();
+        if pred(&of_a, &of_b) {
+            return;
+        }
+        sleep(Duration::from_millis(200)).await;
+    }
+    panic!("{what}: {of_a:?} {of_b:?}");
+}
+
+async fn anonymous() {
+    let (nodes, boot, boot_addr) = holders().await;
+    let mut both = Vec::new();
+    for name in ["AnonA", "AnonB"] {
+        let keypair = identity::Keypair::generate_ed25519();
+        let peer = keypair.public().to_peer_id().to_string();
+        let mut m = Box::pin(Messenger::create(store(name), name, &peer, now_unix()))
+            .await
+            .unwrap();
+        m.set_contact_pow_bits(CONTACT_POW);
+        let (h, rx) = flink_net::start_node(client_config(keypair)).await.unwrap();
+        join(&h, boot, &boot_addr).await;
+        let mut c = FlinkClient::new(m, h, rx).unwrap();
+        c.set_mailbox_pow_bits(MAILBOX_POW);
+        c.go_anonymous(None, Vec::new());
+        for _ in 0..150 {
+            if c.anonymous().unwrap().0 >= 3 {
+                break;
+            }
+            sleep(Duration::from_millis(200)).await;
+        }
+        assert!(c.anonymous().unwrap().0 >= 3, "no ways found");
+        c.announce(now_unix()).await.unwrap();
+        let homes = c.register_mailboxes(now_unix()).await.unwrap();
+        assert!(
+            homes.0 >= 3 && homes.1 >= 3,
+            "mailboxes at {homes:?} holders"
+        );
+        both.push(c);
+    }
+    let mut bob = both.pop().unwrap();
+    let mut alice = both.pop().unwrap();
+    let (alice_id, bob_id) = (alice.messenger().account_id(), bob.messenger().account_id());
+    let link = encode_invite_link(&alice.messenger_mut().create_invite().await.unwrap());
+    bob.add_contact_from_link(&link, now_unix()).await.unwrap();
+    run_until(&mut alice, &mut bob, "request", |a, _| {
+        a.iter()
+            .any(|x| matches!(x, ChatEvent::ContactRequest { .. }))
+    })
+    .await;
+    alice.accept_contact(&bob_id, now_unix()).await.unwrap();
+    let ready = ChatEvent::ContactReady {
+        account_id: alice_id,
+    };
+    run_until(&mut alice, &mut bob, "ready", |_, b| b.contains(&ready)).await;
+    bob.send_text(&alice_id, "who am I", now_unix())
+        .await
+        .unwrap();
+    run_until(&mut alice, &mut bob, "text", |a, b| {
+        texts(a) == ["who am I"] && b.iter().any(|x| matches!(x, ChatEvent::Delivered { .. }))
+    })
+    .await;
+    assert_eq!(unconfirmed(&bob, &alice_id).await, 0);
+    let (a, b) = (alice.net().peer_id(), bob.net().peer_id());
+    assert!(!alice.net().is_direct(b).await && !bob.net().is_direct(a).await);
+    // No address of either is published.
+    for peer in [a, b] {
+        let key = flink_core::presence_key(&peer);
+        assert!(nodes[0].handle.get_record(key).await.is_err());
+    }
+}
+
 /// The network changes while somebody is away: many members join and some leave. A message
 /// sent then still arrives.
 #[test]

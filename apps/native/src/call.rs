@@ -201,11 +201,15 @@ impl Flink {
         }
     }
 
+    fn hides_address(&self) -> bool {
+        ["hide_my_ip", "anonymous"].iter().any(|k| self.setting(k) == "1")
+    }
+
     pub fn start_call(&mut self, peer: String, camera: bool, window: &mut Window, cx: &mut Cx) {
         if self.talk.is_some() {
             return self.say(t("call.busy"));
         }
-        let relay_only = self.setting("hide_my_ip") == "1";
+        let relay_only = self.hides_address();
         let req = json!({ "id": peer, "relayOnly": relay_only });
         self.act("call_start", req, window, cx, move |app, v, window, cx| {
             let id = text(&v, "callId");
@@ -238,7 +242,7 @@ impl Flink {
         talk.state = State::Connecting;
         let Some(offer) = talk.offer.take() else { return };
         let (id, peer) = (talk.id.clone(), talk.peer.clone());
-        let relay_only = offer.relay_only || self.setting("hide_my_ip") == "1";
+        let relay_only = offer.relay_only || self.hides_address();
         self.open_talk(&peer, window, cx);
         self.call(
             "call_relays",

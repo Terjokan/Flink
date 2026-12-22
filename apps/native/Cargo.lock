@@ -2993,6 +2993,7 @@ dependencies = [
 name = "flink-node"
 version = "0.1.0"
 dependencies = [
+ "flink-crypto",
  "flink-mailbox",
  "flink-net",
  "flink-registry",

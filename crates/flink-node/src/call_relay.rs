@@ -38,8 +38,8 @@ fn tcp_address(a: &Multiaddr) -> Option<SocketAddr> {
 
 impl CallRelay {
     /// `None` when no port could be opened; the server works without it.
-    pub async fn start(listen: &[Multiaddr]) -> Option<Self> {
-        let server = Arc::new(Mutex::new(RelayServer::new().ok()?));
+    pub async fn start(listen: &[Multiaddr], max_clients: usize) -> Option<Self> {
+        let server = Arc::new(Mutex::new(RelayServer::new(max_clients).ok()?));
         let mut this = Self {
             server,
             port: 0,
@@ -63,7 +63,12 @@ impl CallRelay {
     }
 
     pub fn ticket(&self) -> Option<pb::RelayTicket> {
-        let t = self.server.lock().ok()?.ticket(now_unix()).ok()?;
+        let server = self.server.lock().ok()?;
+        if server.is_full() {
+            return None;
+        }
+        let t = server.ticket(now_unix()).ok()?;
+        drop(server);
         Some(pb::RelayTicket {
             username: t.username,
             password: t.password,

@@ -227,6 +227,9 @@ pub(crate) async fn send_file(
     bytes: Vec<u8>,
     now: u64,
 ) -> Result<(), UiError> {
+    if s.is_anonymous() {
+        return Err(UiError::AnonymousFiles);
+    }
     let size = bytes.len() as u64;
     let kind = "application/octet-stream";
     let file = s

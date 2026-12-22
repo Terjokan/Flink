@@ -159,6 +159,7 @@ export function settingsScreen(section: SettingsSection): Screen {
             select("retention_days", [["0", t("settings.keep_forever")], ["30", t("settings.keep_days", { n: 30 })], ["365", t("settings.keep_days", { n: 365 })]], s["retention_days"] ?? "0"),
             t("settings.retention_hint"),
           ),
+          app.status.platform === "web" ? null : check("anonymous", "anonymous", t("settings.anonymous"), t("settings.anonymous_hint")),
           check("hide", "hide_my_ip", t("settings.hide_my_ip"), t("settings.hide_my_ip_hint")),
         ],
         notify: async () => [

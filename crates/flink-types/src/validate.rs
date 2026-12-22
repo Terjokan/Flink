@@ -254,7 +254,8 @@ impl Validate for pb::MailboxRequest {
                 exact("token", &w.token, HASH_LEN)?;
                 hints(&w.seen)
             }
-            pb::mailbox_request::Request::RelayTicket(_) => Ok(()),
+            pb::mailbox_request::Request::RelayTicket(_)
+            | pb::mailbox_request::Request::Load(_) => Ok(()),
         }
     }
 }
@@ -271,6 +272,10 @@ impl Validate for pb::MailboxResponse {
             .iter()
             .try_for_each(|e| max_len("envelope", e.len(), MAX_FRAME))?;
         hints(&self.hints)?;
+        max_len("members", self.members.len(), 8)?;
+        self.members
+            .iter()
+            .try_for_each(|m| max_len("member", m.len(), 256))?;
         if let Some(p) = &self.probe {
             exact("proof", &p.proof, HASH_LEN)?;
             if p.availability_level > 3 {
@@ -724,6 +729,51 @@ impl Validate for pb::DirectDelivery {
     const MAX_ENCODED: usize = MAX_FRAME + 16;
     fn validate(&self) -> Result<(), WireError> {
         max_len("frame", self.frame.len(), MAX_FRAME)
+    }
+}
+
+/// Peer ids in binary form are at most this long.
+const MAX_PEER_ID: usize = 62;
+
+impl Validate for pb::OnionKey {
+    const MAX_ENCODED: usize = 2048;
+    fn validate(&self) -> Result<(), WireError> {
+        exact("x25519_public", &self.x25519_public, X25519_PUBLIC_LEN)?;
+        exact("kyber_public", &self.kyber_public, KYBER_1024_PUBLIC_LEN)
+    }
+}
+
+impl Validate for pb::OnionRequest {
+    const MAX_ENCODED: usize = 72 * 1024;
+    fn validate(&self) -> Result<(), WireError> {
+        use pb::onion_request::Request;
+        match self.request.as_ref().ok_or(WireError::Limit("request"))? {
+            Request::Ask(a) => {
+                max_len("asks", a.asks.len(), 20)?;
+                let members = a.asks.iter().map(|a| a.members.len());
+                max_len("members", members.fold(0, usize::saturating_add), 24)?;
+                a.asks.iter().try_for_each(|a| {
+                    a.members
+                        .iter()
+                        .try_for_each(|m| max_len("member", m.len(), MAX_PEER_ID))
+                })
+            }
+            Request::Closest(key) | Request::GetRecord(key) => max_len("key", key.len(), 128),
+            Request::PutRecord(r) => max_len("key", r.key.len(), 128),
+            Request::Nothing(_) => Ok(()),
+        }
+    }
+}
+
+impl Validate for pb::OnionAnswer {
+    const MAX_ENCODED: usize = 72 * 1024;
+    fn validate(&self) -> Result<(), WireError> {
+        max_len("parts", self.parts.len(), 24)?;
+        max_len("members", self.members.len(), 24)?;
+        self.members
+            .iter()
+            .chain(self.parts.iter().map(|p| &p.member))
+            .try_for_each(|m| max_len("member", m.len(), MAX_PEER_ID))
     }
 }
 

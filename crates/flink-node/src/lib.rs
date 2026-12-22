@@ -2,13 +2,14 @@
 #![forbid(unsafe_code)]
 
 mod call_relay;
+mod courier;
 mod online_times;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use flink_mailbox::{BlobHolder, BlobHolderConfig, HolderConfig, MailboxHolder};
+use flink_mailbox::{BlobHolder, BlobHolderConfig, HolderConfig, MailboxError, MailboxHolder};
 use flink_net::{
     InboundRequest, Multiaddr, NetConfig, NetError, NodeHandle, RpcKind, quic_twin, start_node,
 };
@@ -93,7 +94,15 @@ async fn start_node_with(
     blobs: Option<Arc<Mutex<BlobHolder>>>,
     mailboxes: Option<&std::path::Path>,
 ) -> Result<FullNode, NetError> {
-    let relay = call_relay::CallRelay::start(&config.listen).await;
+    let relay = call_relay::CallRelay::start(
+        &config.listen,
+        if config.volunteer {
+            flink_turn::HELPER_CLIENTS
+        } else {
+            flink_turn::SERVER_CLIENTS
+        },
+    )
+    .await;
     let peer_bytes = config.keypair.public().to_peer_id().to_bytes();
     config.request_timeout = NetConfig::PATIENT;
     config.quiet = true;
@@ -114,6 +123,7 @@ async fn start_node_with(
     let holder = Arc::new(Mutex::new(holder));
     tokio::spawn(serve(
         inbound,
+        handle.clone(),
         holder.clone(),
         blobs.clone(),
         relay,
@@ -158,14 +168,43 @@ async fn wait_for_mail(
     }
 }
 
+type Bells = HashMap<[u8; 32], Arc<Notify>>;
+
+fn answer(holder: &Mutex<MailboxHolder>, bells: &Bells, request: &[u8], level: u32) -> Vec<u8> {
+    let (response, arrived) = match holder.lock() {
+        Ok(mut h) => (
+            h.handle_request(request, now_unix(), level),
+            h.take_arrivals(),
+        ),
+        Err(_) => Default::default(),
+    };
+    for bell in arrived.iter().filter_map(|id| bells.get(id)) {
+        bell.notify_waiters();
+    }
+    response
+}
+
+/// Ends with the node.
+struct Cover(tokio::task::JoinHandle<()>);
+
+impl Drop for Cover {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 async fn serve(
     mut inbound: mpsc::Receiver<InboundRequest>,
+    net: NodeHandle,
     holder: Arc<Mutex<MailboxHolder>>,
     blobs: Option<Arc<Mutex<BlobHolder>>>,
     relay: Option<call_relay::CallRelay>,
     mut times: online_times::OnlineTimes,
 ) {
-    let mut bells: HashMap<[u8; 32], Arc<Notify>> = HashMap::new();
+    let mut bells = Bells::new();
+    let (local, mut local_requests) = mpsc::channel(64);
+    let courier = courier::Courier::new(net.clone(), local);
+    let _cover = Cover(tokio::spawn(courier::send_cover(net.clone())));
     let watchers = Arc::new(Semaphore::new(MAX_WATCHERS));
     let mut tick = tokio::time::interval(Duration::from_secs(3600));
     loop {
@@ -180,6 +219,16 @@ async fn serve(
                         let answer = tokio::task::spawn_blocking(move || handle_blob(b.as_ref(), &payload)).await;
                         if let Ok(Some(response)) = answer {
                             req.respond(response).await;
+                        }
+                    });
+                    continue;
+                }
+                if req.kind == RpcKind::Onion {
+                    let courier = courier.clone();
+                    tokio::spawn(async move {
+                        let packet = req.payload.clone();
+                        if let Some(answer) = courier.handle(packet).await {
+                            req.respond(answer).await;
                         }
                     });
                     continue;
@@ -200,6 +249,28 @@ async fn serve(
                     .await;
                     continue;
                 }
+                if let Some(pb::mailbox_request::Request::Load(_)) = asked {
+                    let load = net.load().await;
+                    req.respond(encode_canonical(&pb::MailboxResponse {
+                        busy: load.busy,
+                        members: load.members.iter().map(Multiaddr::to_vec).collect(),
+                        ..Default::default()
+                    }))
+                    .await;
+                    continue;
+                }
+                // A busy member keeps the mailboxes it has; new ones find a place elsewhere.
+                if let Some(pb::mailbox_request::Request::Create(c)) = &asked
+                    && !holder.lock().is_ok_and(|h| h.has_mailbox(&c.mailbox_id))
+                    && net.load().await.busy
+                {
+                    req.respond(encode_canonical(&pb::MailboxResponse {
+                        status: MailboxError::NodeQuota.status(),
+                        ..Default::default()
+                    }))
+                    .await;
+                    continue;
+                }
                 if let Some(pb::mailbox_request::Request::Watch(w)) = asked {
                     if let Ok(place) = watchers.clone().try_acquire_owned() {
                         let id = <[u8; 32]>::try_from(w.mailbox_id.as_slice()).unwrap_or_default();
@@ -213,15 +284,12 @@ async fn serve(
                     }
                     continue;
                 }
-                let level = times.level();
-                let (response, arrived) = match holder.lock() {
-                    Ok(mut h) => (h.handle_request(&req.payload, now_unix(), level), h.take_arrivals()),
-                    Err(_) => Default::default(),
-                };
-                for bell in arrived.iter().filter_map(|id| bells.get(id)) {
-                    bell.notify_waiters();
-                }
+                let response = answer(&holder, &bells, &req.payload, times.level());
                 req.respond(response).await;
+            }
+            // The last station of an onion packet asks its own mailboxes.
+            Some((request, reply)) = local_requests.recv() => {
+                let _ = reply.send(answer(&holder, &bells, &request, times.level()));
             }
             _ = tick.tick() => {
                 times.observe(now_unix());

@@ -32,6 +32,7 @@ DynamicUser=yes
 StateDirectory=flink
 Restart=on-failure
 RestartSec=5
+LimitNOFILE=16384
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes

@@ -67,12 +67,17 @@ all options, including how to remove the server.
   the state written below each button.
 - All members carry the network together: every computer that can be reached from outside does the
   same as a server while Flink runs (can be switched off). Servers are only online more reliably.
-- Two people behind routers are connected directly where the routers allow it. Calls otherwise go through a Flink server, which cannot hear or see the
-  call. "Hide my IP address" sends every call that way.
+- Two people behind routers are connected directly where the routers allow it. Calls
+  otherwise go through a Flink server, which cannot hear or see the call. "Hide my IP address" sends
+  every call that way.
 - Sharing the screen on Linux needs PipeWire; the system asks which screen or window to share.
 
 ### Privacy settings
 
+- **Stay anonymous** (off unless you want it): messages travel encrypted over three random members,
+  with random delays and bait packets in between. No member learns both who you are and what you ask
+  for. Costs a few seconds per message and about 300 MB a day; files are off meanwhile. This part has
+  not been reviewed by outsiders yet, so do not bet your safety on it.
 - **App lock**: a password at the start, locking by hand or after some minutes, and an
   **emergency code** that deletes the account from this computer and opens an empty one instead.
 - **Privacy**: switch off friend requests, make old invite links useless, unblock people, show or

@@ -19,6 +19,7 @@ path = "src/main.rs"
 
 [dependencies]
 flink-types = { workspace = true }
+flink-crypto = { workspace = true }
 flink-net = { workspace = true }
 flink-node = { workspace = true }
 flink-mailbox = { workspace = true }
@@ -29,4 +30,3 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
-flink-crypto = { workspace = true }

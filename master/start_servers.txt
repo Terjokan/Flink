@@ -1,0 +1,4 @@
+# Members every new app and server knows from the start, one address per line:
+#   /dns/start1.example.org/tcp/4001/p2p/12D3Koo…
+# They are ordinary members without any special right. An app asks only a few of them, learns
+# other members there, and then no longer needs them (D-092).

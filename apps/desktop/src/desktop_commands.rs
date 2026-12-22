@@ -184,7 +184,8 @@ async fn session_call(d: &mut Host, cmd: &str, req: &Value) -> Result<Value, UiE
         .messenger()
         .ui_setting("hide_my_ip")
         .await
-        .is_ok_and(|v| v == "1");
+        .is_ok_and(|v| v == "1")
+        || s.is_anonymous();
     if let Some(answer) = crate::desktop_calls::call_command(s, cmd, req, hide_my_ip, now).await {
         return answer;
     }
@@ -269,7 +270,10 @@ async fn session_call(d: &mut Host, cmd: &str, req: &Value) -> Result<Value, UiE
 /// The invite link with the servers we use, so the other person needs no setup (D-060).
 async fn full_invite_link(s: &mut Session) -> Result<String, UiError> {
     let link = invite_link(s.client.messenger_mut(), &mut s.invite).await?;
-    Ok(add_invite_servers(&link, &s.network.for_invites()))
+    Ok(add_invite_servers(
+        &link,
+        &s.network.for_invites(s.is_anonymous()),
+    ))
 }
 
 /// Connects to the servers named in an invite. Nothing named, or already connected and they do
@@ -391,6 +395,9 @@ async fn set_public_host(s: &mut Session, req: &Value) -> Result<Value, UiError>
 }
 
 async fn send_file(s: &mut Session, req: &Value, now: u64) -> Result<Value, UiError> {
+    if s.is_anonymous() {
+        return Err(UiError::AnonymousFiles);
+    }
     let to = req_id(req, "id")?;
     let data = BASE64
         .decode(req_str(req, "data")?.as_bytes())
@@ -451,6 +458,9 @@ async fn download_file(
     s: &Session,
     req: &Value,
 ) -> Result<Work, UiError> {
+    if s.is_anonymous() {
+        return Err(UiError::AnonymousFiles);
+    }
     let chat = req_id(req, "chat")?;
     let message = message_arg(req)?;
     let manifest = find_manifest(s, &chat, &message).await?;

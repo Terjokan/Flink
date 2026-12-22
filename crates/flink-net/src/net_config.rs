@@ -23,6 +23,7 @@ pub struct NetConfig {
     /// Node-id proof of work difficulty in bits (production 16; tests lower).
     pub pow_bits: u32,
     pub max_peers_per_ip_range: usize,
+    /// Connections at the same time. One eighth is kept for those this node opens itself.
     pub max_connections: u32,
     /// Requests per peer: burst size and refill per second.
     pub rate_burst: u32,

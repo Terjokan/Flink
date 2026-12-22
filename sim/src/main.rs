@@ -11,6 +11,7 @@
 mod lookup_sim;
 mod node_pattern;
 mod simulation;
+mod takeover_sim;
 
 use simulation::{SimConfig, SimReport, Simulation};
 
@@ -107,8 +108,29 @@ fn main() {
                 );
             }
         }
+        "takeover" => {
+            for bad in [0.05, 0.1, 0.2, 0.33, 0.5, 0.8] {
+                let t = takeover_sim::takeover(bad, 2, 20_000, seed);
+                println!(
+                    "attacker runs {:.0}%: packets with both ends {:.1}%, people ever {:.1}% (without fixed entries {:.1}%), messages lost {:.4}%",
+                    100.0 * bad,
+                    100.0 * t.packets_linked,
+                    100.0 * t.people_linked,
+                    100.0 * t.people_linked_without_entries,
+                    100.0 * t.messages_lost
+                );
+            }
+            for networks in 1..=6 {
+                let t = takeover_sim::takeover(0.05, networks, 2000, seed);
+                println!(
+                    "one mailbox surrounded from {networks} networks: lost {:.0}% (without the limit {:.0}%)",
+                    100.0 * t.targeted_lost,
+                    100.0 * t.targeted_lost_without_limit
+                );
+            }
+        }
         _ => {
-            eprintln!("usage: flink-sim quick|spec|malicious20|lookup");
+            eprintln!("usage: flink-sim quick|spec|malicious20|lookup|takeover");
             std::process::exit(2);
         }
     }
@@ -128,6 +150,14 @@ mod tests {
         assert_eq!(r.messages, 300);
         assert!(r.max_storage_ratio <= 1.0);
         assert!(r.delivered as f64 / r.messages as f64 > 0.95, "{r:?}");
+    }
+
+    #[test]
+    fn fixed_entries_protect_most_people() {
+        let t = takeover_sim::takeover(0.1, 2, 5000, 1);
+        assert!(t.people_linked < 0.25 && t.people_linked_without_entries > 0.99);
+        assert!(t.messages_lost < 0.001);
+        assert!(t.targeted_lost < 0.01 && t.targeted_lost_without_limit > 0.99);
     }
 
     #[test]

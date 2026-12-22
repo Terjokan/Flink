@@ -74,3 +74,23 @@ lookup n=1000: log2(n)=10.0, mean rounds 3.57, max 4, found true closest 100.0%
 lookup n=10000: log2(n)=13.3, mean rounds 4.01, max 5, found true closest 100.0%
 lookup n=100000: log2(n)=16.6, mean rounds 4.57, max 6, found true closest 100.0%
 ```
+
+## Takeover (`flink-sim takeover`, 2026-12-22)
+
+A statistical model of ways and neighbours, not of a running network: 20,000 people, one fetch every
+15 s for a year, attackers do not leave.
+
+```
+attacker runs 5%: packets with both ends 0.2%, people ever 9.7% (without fixed entries 100.0%), messages lost 0.0000%
+attacker runs 10%: packets with both ends 1.0%, people ever 19.2% (without fixed entries 100.0%), messages lost 0.0000%
+attacker runs 20%: packets with both ends 4.0%, people ever 36.4% (without fixed entries 100.0%), messages lost 0.0000%
+attacker runs 33%: packets with both ends 10.9%, people ever 55.1% (without fixed entries 100.0%), messages lost 0.0000%
+attacker runs 50%: packets with both ends 25.0%, people ever 75.1% (without fixed entries 100.0%), messages lost 0.0000%
+attacker runs 80%: packets with both ends 63.8%, people ever 95.9% (without fixed entries 100.0%), messages lost 1.1650%
+one mailbox surrounded from 1 networks: lost 0% (without the limit 100%)
+one mailbox surrounded from 2 networks: lost 0% (without the limit 100%)
+one mailbox surrounded from 3 networks: lost 0% (without the limit 100%)
+one mailbox surrounded from 4 networks: lost 0% (without the limit 100%)
+one mailbox surrounded from 5 networks: lost 100% (without the limit 100%)
+one mailbox surrounded from 6 networks: lost 100% (without the limit 100%)
+```

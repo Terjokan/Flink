@@ -396,6 +396,12 @@ impl Flink {
                 .child(strong(t("privacy.who")))
                 .child(self.on_off("requests", "privacy.requests", Some("privacy.requests_hint"), cx))
                 .child(self.on_off(
+                    "anonymous",
+                    "settings.anonymous",
+                    Some("settings.anonymous_hint"),
+                    cx,
+                ))
+                .child(self.on_off(
                     "hide_my_ip",
                     "settings.hide_my_ip",
                     Some("settings.hide_my_ip_hint"),
