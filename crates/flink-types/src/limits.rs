@@ -75,3 +75,7 @@ pub const KYBER_1024_CIPHERTEXT_LEN: usize = 1569;
 pub const MAX_CHUNK_CIPHERTEXT: usize = (1 << 20) + 16;
 /// Largest file (spec section 4: 2 GiB, configurable).
 pub const MAX_FILE_SIZE: u64 = 2 << 30;
+
+/// Notification hint of an envelope (D-080), and how many a watch names at most.
+pub const HINT_LEN: usize = 24;
+pub const MAX_HINTS: usize = 512;

@@ -907,8 +907,8 @@ impl Flink {
             Some(problem(l, t("chat.not_delivered")))
         } else if m.waiting {
             Some(hint(l, t("chat.queued")).text_xs())
-        } else if m.outgoing && m.delivered {
-            Some(hint(l, t("chat.delivered")).text_xs())
+        } else if m.outgoing {
+            Some(hint(l, self.arrival(&m, &id, group)).text_xs())
         } else {
             None
         });
@@ -1274,6 +1274,20 @@ impl Flink {
                         .on_click(cx.listener(|app, _, window, cx| app.send_message(window, cx))),
                 ),
         )
+    }
+
+    /// Whether a sent message reached the other side: only their device can confirm that.
+    fn arrival(&self, m: &Message, chat: &str, group: bool) -> String {
+        if !m.delivered {
+            return format!("✓ {}", t("chat.sent"));
+        }
+        let members = |g: &crate::data::Group| g.members.len().saturating_sub(1);
+        let others = self.groups.iter().find(|g| group && g.id == chat).map_or(1, members);
+        if m.arrived < others {
+            let (n, all) = (m.arrived.to_string(), others.to_string());
+            return format!("✓✓ {}", tf("chat.delivered_some", &[("n", &n), ("all", &all)]));
+        }
+        format!("✓✓ {}", t("chat.delivered"))
     }
 
     pub fn send_message(&mut self, window: &mut Window, cx: &mut Cx) {

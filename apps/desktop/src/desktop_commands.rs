@@ -79,7 +79,12 @@ pub async fn dispatch(d: &mut Host, cmd: &str, req: &Value) -> Result<Value, UiE
                 .await?;
             session_call(d, "profile", req).await
         }
-        "lock" => d.lock().map(|()| json!({})),
+        "lock" => d.lock().await.map(|()| json!({})),
+        "visible" => {
+            let on = req.get("on").and_then(Value::as_bool);
+            d.set_visible(on.ok_or(UiError::NotAllowed)?).await;
+            Ok(json!({}))
+        }
         "set_password" | "remove_password" | "set_duress" => password_command(d, cmd, req),
         "update_install" => {
             let s = d.session.as_ref().ok_or(UiError::NotAllowed)?;

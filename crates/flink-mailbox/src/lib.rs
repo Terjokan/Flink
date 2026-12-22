@@ -26,10 +26,10 @@ pub use blob_holder::{BLOB_POW_BITS, BlobHolder, BlobHolderConfig, StagedBlob};
 pub use holder_selection::{SELECTION_TARGET, level_probability, select_holders};
 pub use mailbox_error::MailboxError;
 pub use mailbox_holder::{HolderConfig, MailboxHolder};
-pub use mailbox_owner::{MailboxOwner, create_envelope_frame};
+pub use mailbox_owner::{MailboxOwner, create_envelope_frame, create_hint, hint_key, hint_rings};
 pub use mailbox_rules::{
     CONTACT_MAX_ENVELOPE, CONTACT_POW_BITS, DEFAULT_COPIES, DEFAULT_MAILBOX_QUOTA,
     MAILBOX_POW_BITS, MAILBOX_ROTATION_SECS, MAX_COPIES, MAX_TTL_HOURS, MIN_ONLINE_AT_SEND,
-    envelope_id, send_token_hash, storage_proof,
+    envelope_id, send_token_hash, storage_proof, watch_hash,
 };
 pub use probe_tracker::ProbeTracker;

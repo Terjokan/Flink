@@ -25,7 +25,9 @@ use crate::{
 
 const COMMAND_QUEUE: usize = 256;
 const INBOUND_QUEUE: usize = 256;
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+const CLOSE_TIME: Duration = Duration::from_secs(1);
+/// Distance of pings on quiet nodes; below what routers keep an idle connection for.
+const QUIET_PING: Duration = Duration::from_secs(240);
 
 fn now_unix() -> u64 {
     SystemTime::now()
@@ -62,6 +64,7 @@ impl InboundRequest {
 }
 
 enum Command {
+    Sleep(bool),
     Dial(Multiaddr, oneshot::Sender<Result<(), NetError>>),
     Listen(Multiaddr, oneshot::Sender<Result<(), NetError>>),
     ListenAddrs(oneshot::Sender<Vec<Multiaddr>>),
@@ -167,6 +170,12 @@ impl NodeHandle {
         self.call(|tx| Command::ClosestPeers(key, tx)).await?
     }
 
+    /// Closes all connections and stands still until called with `false`: no timer and no packet
+    /// wakes a phone. Requests made meanwhile get no answer.
+    pub async fn sleep(&self, on: bool) {
+        let _ = self.commands.send(Command::Sleep(on)).await;
+    }
+
     pub async fn shutdown(&self) {
         let _ = self.commands.send(Command::Shutdown).await;
     }
@@ -228,6 +237,7 @@ pub async fn start_node(
     let relay_server = config.relay_server;
     let dht_server = config.dht_server;
     let max_connections = config.max_connections;
+    let (request_timeout, quiet) = (config.request_timeout, config.quiet);
     let mut swarm = libp2p::SwarmBuilder::with_existing_identity(config.keypair.clone())
         .with_tokio()
         .with_tcp(
@@ -251,6 +261,7 @@ pub async fn start_node(
                 protocols,
                 (relay_server, dht_server),
                 max_connections,
+                (request_timeout, quiet),
             )
         })
         .map_err(|_| NetError::Transport)?
@@ -299,6 +310,7 @@ fn create_behaviour(
     protocols: Vec<(StreamProtocol, ProtocolSupport)>,
     (relay_server, dht_server): (bool, bool),
     max_connections: u32,
+    (request_timeout, quiet): (Duration, bool),
 ) -> FlinkBehaviour {
     let local = key.public().to_peer_id();
     let mut kad_cfg = kad::Config::new(StreamProtocol::new(KAD_PROTOCOL));
@@ -307,6 +319,16 @@ fn create_behaviour(
     kad_cfg.set_kbucket_inserts(kad::BucketInserts::Manual);
     kad_cfg.set_query_timeout(Duration::from_secs(30));
     kad_cfg.set_max_packet_size(80 * 1024);
+    let mut ping_cfg = ping::Config::new();
+    let mut autonat_cfg = autonat::Config::default();
+    if quiet {
+        ping_cfg = ping_cfg.with_interval(QUIET_PING);
+        if !dht_server {
+            kad_cfg.set_periodic_bootstrap_interval(None);
+            autonat_cfg.retry_interval = Duration::from_secs(3600);
+            autonat_cfg.refresh_interval = Duration::from_secs(3600);
+        }
+    }
     let mut kademlia =
         kad::Behaviour::with_config(local, kad::store::MemoryStore::new(local), kad_cfg);
     kademlia.set_mode(Some(if dht_server {
@@ -325,19 +347,19 @@ fn create_behaviour(
             "/flink/id/1".to_owned(),
             key.public(),
         )),
-        ping: ping::Behaviour::new(ping::Config::new()),
+        ping: ping::Behaviour::new(ping_cfg),
         kad: kademlia,
         relay_client,
         relay_server: Toggle::from(
             relay_server.then(|| relay::Behaviour::new(local, relay::Config::default())),
         ),
         dcutr: dcutr::Behaviour::new(local),
-        autonat: autonat::Behaviour::new(local, autonat::Config::default()),
+        autonat: autonat::Behaviour::new(local, autonat_cfg),
         rpc: request_response::Behaviour::with_codec(
             FrameCodec,
             protocols,
             request_response::Config::default()
-                .with_request_timeout(REQUEST_TIMEOUT)
+                .with_request_timeout(request_timeout)
                 .with_max_concurrent_streams(64),
         ),
     }
@@ -345,13 +367,27 @@ fn create_behaviour(
 
 impl NodeLoop {
     async fn run(mut self, mut commands: mpsc::Receiver<Command>) {
+        // When to stand still: connections get a moment to close.
+        let mut still: Option<tokio::time::Instant> = None;
+        let mut asleep = false;
         loop {
             tokio::select! {
                 cmd = commands.recv() => match cmd {
                     None | Some(Command::Shutdown) => break,
+                    Some(Command::Sleep(true)) => {
+                        let peers: Vec<PeerId> = self.swarm.connected_peers().copied().collect();
+                        for p in peers {
+                            let _ = self.swarm.disconnect_peer_id(p);
+                        }
+                        still = tokio::time::Instant::now().checked_add(CLOSE_TIME);
+                    }
+                    Some(Command::Sleep(false)) => (still, asleep) = (None, false),
                     Some(c) => self.on_command(c),
                 },
-                event = self.swarm.select_next_some() => self.on_swarm_event(event),
+                event = self.swarm.select_next_some(), if !asleep => self.on_swarm_event(event),
+                () = tokio::time::sleep_until(still.unwrap_or_else(tokio::time::Instant::now)), if still.is_some() => {
+                    (still, asleep) = (None, true);
+                }
             }
         }
         tracing::info!(event = "net.stopped");
@@ -453,7 +489,7 @@ impl NodeLoop {
                 let id = self.swarm.behaviour_mut().kad.get_closest_peers(key);
                 self.queries.insert(id, QueryReply::Closest(tx));
             }
-            Command::Shutdown => {}
+            Command::Shutdown | Command::Sleep(_) => {}
         }
     }
 

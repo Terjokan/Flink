@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use flink_chat::{ChatEvent, MessageRef, Messenger, OutgoingEnvelope, decode_invite_link};
-use flink_mailbox::{DEFAULT_COPIES, MAILBOX_POW_BITS, MailboxOwner, envelope_id};
+use flink_mailbox::{DEFAULT_COPIES, MAILBOX_POW_BITS, MailboxOwner, envelope_id, watch_hash};
 use flink_net::{InboundRequest, Multiaddr, NodeHandle, PeerId, RpcKind};
 use flink_store::Store;
 use flink_types::{decode_limited, encode_canonical, pb};
@@ -76,6 +76,12 @@ enum Unreachable {
     Dialling,
     Since(Instant),
 }
+
+/// Who wrote a message, and in which group (None: in the 1:1 chat).
+type Author = ([u8; 32], Option<[u8; 32]>);
+
+/// An envelope with its key in the outbox.
+type QueuedEnvelope = (Vec<u8>, OutgoingEnvelope);
 
 /// How long a message waits for a direct connection before it goes to the mailbox. The dialling
 /// goes on meanwhile, so that the next message may go directly.
@@ -280,20 +286,26 @@ impl<S: Store> FlinkClient<S> {
             .iter()
             .map(|h| h.to_vec())
             .collect();
-        let owner = self.messenger.mailbox();
-        for peer in self.holders_for(&owner.id()).await? {
-            let action = pb::mailbox_auth::Action::Tokens(pb::MailboxTokens {
-                add: add.clone(),
-                remove: Vec::new(),
-            });
-            let req = owner
-                .auth_request(&peer.to_bytes(), action, now)
-                .map_err(flink_chat::ChatError::from)?;
-            if let Err(e) = self
-                .mailbox_call(peer, pb::mailbox_request::Request::Auth(req))
-                .await
-            {
-                tracing::debug!(event = "client.tokens_failed", error = %e);
+        // Contact requests need no send token, so that mailbox gets only the watch token.
+        for (owner, add) in [
+            (self.messenger.mailbox(), add),
+            (self.messenger.contact_mailbox(), Vec::new()),
+        ] {
+            for peer in self.holders_for(&owner.id()).await? {
+                let action = pb::mailbox_auth::Action::Tokens(pb::MailboxTokens {
+                    add: add.clone(),
+                    remove: Vec::new(),
+                    watch: watch_hash(&owner.watch_token()).to_vec(),
+                });
+                let req = owner
+                    .auth_request(&peer.to_bytes(), action, now)
+                    .map_err(flink_chat::ChatError::from)?;
+                if let Err(e) = self
+                    .mailbox_call(peer, pb::mailbox_request::Request::Auth(req))
+                    .await
+                {
+                    tracing::debug!(event = "client.tokens_failed", error = %e);
+                }
             }
         }
         Ok(())
@@ -625,28 +637,106 @@ impl<S: Store> FlinkClient<S> {
     }
 
     /// Everything that arrived: direct deliveries, then both mailboxes at all their holders.
-    /// Fetched envelopes are deleted at every holder once processed.
+    /// Fetched envelopes are deleted at every holder once processed and stored.
     pub async fn receive(&mut self, now: u64) -> Result<Vec<ChatEvent>, CoreError> {
         let mut events = self.receive_direct(now).await;
-        let mut from_mailboxes = Vec::new();
         for contact in [false, true] {
-            from_mailboxes.extend(self.receive_mailbox(contact, now).await?);
+            events.extend(self.receive_mailbox(contact, now).await?);
         }
-        self.record_events(&from_mailboxes, now).await;
-        events.extend(from_mailboxes);
         Ok(events)
     }
 
-    async fn record_events(&self, events: &[ChatEvent], now: u64) {
+    /// Stores what arrived, then puts receipts for it into the outbox, where they survive a
+    /// crash. Returns the events that are news (not copies of known messages) and the receipts
+    /// for [`Self::send_receipts`].
+    async fn record_events(
+        &mut self,
+        events: Vec<ChatEvent>,
+        now: u64,
+    ) -> (Vec<ChatEvent>, Vec<QueuedEnvelope>) {
+        let mut news = Vec::new();
+        let mut stored: BTreeMap<Author, Vec<[u8; 16]>> = BTreeMap::new();
         for e in events {
-            if let Err(err) = self.record_event(e, now).await {
-                tracing::warn!(event = "client.history_failed", error = %err);
+            match self.record_event(&e, now).await {
+                Ok(new) => {
+                    match &e {
+                        ChatEvent::Message {
+                            account_id,
+                            message_id,
+                            ..
+                        }
+                        | ChatEvent::FileOffered {
+                            account_id,
+                            message_id,
+                            ..
+                        } => {
+                            stored
+                                .entry((*account_id, None))
+                                .or_default()
+                                .push(*message_id);
+                        }
+                        ChatEvent::GroupMessage {
+                            group_id,
+                            account_id,
+                            message_id,
+                            ..
+                        } => {
+                            stored
+                                .entry((*account_id, Some(*group_id)))
+                                .or_default()
+                                .push(*message_id);
+                        }
+                        _ => {}
+                    }
+                    if new {
+                        news.push(e);
+                    }
+                }
+                // Not stored, so not confirmed: the sender will send it again.
+                Err(err) => tracing::warn!(event = "client.history_failed", error = %err),
+            }
+        }
+        let own = self.messenger.account_id();
+        let mut receipts = Vec::new();
+        for ((author, group), ids) in stored {
+            if author == own {
+                continue;
+            }
+            match self
+                .messenger
+                .create_receipts(&author, group.as_ref(), &ids, now)
+                .await
+            {
+                Ok(out) => {
+                    for e in out {
+                        match self.messenger.queue_envelope(&e, None, now).await {
+                            Ok(key) => receipts.push((key, e)),
+                            Err(err) => {
+                                tracing::warn!(event = "client.receipt_failed", error = %err);
+                            }
+                        }
+                    }
+                }
+                Err(err) => tracing::debug!(event = "client.no_receipt", error = %err),
+            }
+        }
+        (news, receipts)
+    }
+
+    /// Sends receipts at once; what does not go out stays in the outbox.
+    async fn send_receipts(&self, receipts: Vec<QueuedEnvelope>) {
+        for (key, e) in receipts {
+            if self.deliver(&e).await.is_ok()
+                && let Err(err) = self.messenger.remove_from_outbox(&key).await
+            {
+                tracing::warn!(event = "client.receipt_failed", error = %err);
             }
         }
     }
 
-    /// Keeps messages, file offers and delivery marks in the local history.
-    async fn record_event(&self, e: &ChatEvent, now: u64) -> Result<(), CoreError> {
+    /// Keeps messages, file offers and delivery marks in the local history. Returns whether it
+    /// is news.
+    async fn record_event(&mut self, e: &ChatEvent, now: u64) -> Result<bool, CoreError> {
         let m = match e {
             ChatEvent::Message {
                 account_id,
@@ -679,18 +769,39 @@ impl<S: Store> FlinkClient<S> {
                 ..stored(account_id, message_id, now, now, false, "")
             },
             ChatEvent::Delivered {
+                chat_id,
                 account_id,
                 message_ids,
             } => {
-                for id in message_ids {
-                    self.messenger.mark_delivered(account_id, id).await?;
+                let newest = self
+                    .messenger
+                    .mark_delivered(chat_id, account_id, message_ids)
+                    .await?;
+                if let Some(newest) = newest
+                    && chat_id == account_id
+                {
+                    self.resend_lost(account_id, newest, now).await;
                 }
-                return Ok(());
+                return Ok(newest.is_some());
             }
-            _ => return Ok(()),
+            _ => return Ok(true),
         };
+        if self.messenger.is_known_message(&m).await? {
+            return Ok(false);
+        }
         self.messenger.save_message(&m).await?;
-        Ok(())
+        Ok(true)
+    }
+
+    /// A newer message arrived there, an older one did not: it was lost on the way.
+    async fn resend_lost(&mut self, contact: &[u8; 32], before: u64, now: u64) {
+        let sent = match self.messenger.resend_lost(contact, before, now).await {
+            Ok(out) => self.deliver_all(out, None, now).await,
+            Err(e) => Err(e.into()),
+        };
+        if let Err(e) = sent {
+            tracing::warn!(event = "client.resend_failed", error = %e);
+        }
     }
 
     /// Processes queued direct deliveries (and keeps them in the history).
@@ -702,8 +813,9 @@ impl<S: Store> FlinkClient<S> {
                 Err(e) => tracing::debug!(event = "client.direct_refused", error = %e),
             }
         }
-        self.record_events(&events, now).await;
-        events
+        let (news, receipts) = self.record_events(events, now).await;
+        self.send_receipts(receipts).await;
+        news
     }
 
     fn owner(&self, contact: bool) -> &MailboxOwner {
@@ -767,11 +879,14 @@ impl<S: Store> FlinkClient<S> {
                 }
             }
         }
+        // Stored first, then deleted there: a crash in between loses nothing.
+        let (events, receipts) = self.record_events(events, now).await;
         // Still waiting: stays at the holders until the keys arrive or the envelope expires.
         frames.retain(|id, _| !waiting.contains(id));
         if frames.is_empty() {
             return Ok(events);
         }
+        self.send_receipts(receipts).await;
         let ids: Vec<Vec<u8>> = frames.keys().map(|k| k.to_vec()).collect();
         for peer in &holders {
             let action = pb::mailbox_auth::Action::Delete(pb::MailboxDelete {

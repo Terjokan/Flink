@@ -3,8 +3,9 @@
 //! jobs over a channel and run between the ticks of the receive loop.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
@@ -23,7 +24,8 @@ use flink_ui_bridge::{UiError, UiEventView, event_view};
 
 use crate::desktop_network::{Hosted, Network, parse_server};
 use crate::desktop_update::{UpdateConfig, Updates};
-use crate::os_open::{Computer, Device};
+use crate::desktop_watch::{self, WatchFile};
+use crate::os_open::{Choices, Computer, Device, Notice, NoticeKind};
 
 const NODE_KEY: &[u8] = b"desktop:node_key";
 const DB_FILE: &str = "flink.db";
@@ -43,6 +45,12 @@ const UPDATE_EVERY_TICKS: u32 = 86_400;
 /// Waiting messages are tried again after 10 s, then at growing distances up to 10 min.
 const OUTBOX_FIRST_TICKS: u32 = 40;
 const OUTBOX_LONGEST_TICKS: u32 = 2400;
+/// The app lies in the background for this long before a phone goes quiet.
+const SLEEP_AFTER: Duration = Duration::from_secs(20);
+/// The system and the background watch learn about changed settings at this distance.
+const APPLY_EVERY_TICKS: u32 = 20;
+/// Events kept while no window asks for them.
+const MAX_EVENTS: usize = 200;
 /// Local blob store for files this device sends.
 const BLOB_QUOTA: u64 = 8 << 30;
 
@@ -63,6 +71,10 @@ pub struct Session {
     /// When the outbox is tried next (tick number), and the distance to the try after that.
     outbox_at: u32,
     outbox_wait: u32,
+    asleep: bool,
+    /// What the watch file and the system were told last.
+    watch_file: Option<WatchFile>,
+    choices: Option<Choices>,
 }
 
 /// Downloads saved in this run: (chat, message) -> path. Shared with running downloads.
@@ -123,6 +135,23 @@ pub struct Host {
     pub device: Box<dyn Device>,
     /// Set after an update was installed: start this file and end.
     pub restart: Option<PathBuf>,
+    /// When the window left the foreground (`None`: the person is looking at it).
+    hidden_since: Option<Instant>,
+    /// Commands running beside the core (file transfers).
+    working: Arc<AtomicUsize>,
+    /// Watches the mailboxes while the account is locked.
+    watcher: Option<Watcher>,
+}
+
+struct Watcher {
+    task: tokio::task::JoinHandle<()>,
+    rung: mpsc::UnboundedReceiver<()>,
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
 
 const JOB_QUEUE: usize = 64;
@@ -277,6 +306,9 @@ impl Host {
             device: Box::new(Computer),
             kept_server: None,
             restart: None,
+            hidden_since: None,
+            working: Arc::default(),
+            watcher: None,
         }
     }
 
@@ -287,10 +319,19 @@ impl Host {
             tokio::select! {
                 job = jobs.recv() => {
                     let Some(job) = job else { return };
+                    if !matches!(job.cmd.as_str(), "visible" | "events") {
+                        self.wake().await;
+                    }
                     // Transfers run beside the core, so a big file does not stop the chat.
                     match crate::desktop_commands::transfer(&self, &job.cmd, &job.req).await {
                         Some(Ok(work)) => {
-                            tokio::spawn(async move { job.reply.send(work.await) });
+                            let working = self.working.clone();
+                            working.fetch_add(1, Ordering::Relaxed);
+                            tokio::spawn(async move {
+                                let answer = work.await;
+                                working.fetch_sub(1, Ordering::Relaxed);
+                                job.reply.send(answer)
+                            });
                         }
                         Some(Err(e)) => {
                             let _ = job.reply.send(Err(e));
@@ -306,9 +347,157 @@ impl Host {
                 }
                 _ = tick.tick() => {
                     n = n.wrapping_add(1);
-                    self.background(n).await;
+                    if n.is_multiple_of(MAILBOX_EVERY_TICKS) {
+                        self.watch_while_locked();
+                    }
+                    if !self.sleep_in_background().await {
+                        self.background(n).await;
+                    }
                 }
             }
+        }
+    }
+
+    /// The window came to the front or left it.
+    pub async fn set_visible(&mut self, on: bool) {
+        if on {
+            self.hidden_since = None;
+            self.wake().await;
+        } else {
+            self.hidden_since.get_or_insert_with(Instant::now);
+            self.apply_settings().await;
+        }
+    }
+
+    async fn wake(&mut self) {
+        if let Some(s) = self.session.as_mut().filter(|s| s.asleep) {
+            s.asleep = false;
+            s.network.wake().await;
+        }
+    }
+
+    /// On a phone nothing runs in the background except the watch of the system
+    /// (`check_for_messages`). True while it stands still.
+    async fn sleep_in_background(&mut self) -> bool {
+        let hidden = self.hidden_since.is_some_and(|t| t.elapsed() > SLEEP_AFTER);
+        let working = self.working.load(Ordering::Relaxed) > 0;
+        let Some(s) = self.session.as_mut() else {
+            return false;
+        };
+        if s.asleep || !hidden || !self.device.is_phone() {
+            return s.asleep;
+        }
+        if working || !s.calls.is_empty() || !s.offers.is_empty() || s.update.is_loading() {
+            return false;
+        }
+        s.network.sleep().await;
+        s.asleep = true;
+        true
+    }
+
+    /// Passes the settings on to the system, and leaves behind what the watch needs: only when
+    /// notifications are wanted and this process cannot look for itself.
+    async fn apply_settings(&mut self) {
+        let password = has_lock(&self.data);
+        let phone = self.device.is_phone();
+        let Some(s) = self.session.as_mut() else {
+            return;
+        };
+        let m = s.client.messenger();
+        let mut values = Vec::new();
+        for key in ["notify", "background", "block_capture", "requests"] {
+            let Ok(v) = m.ui_setting(key).await else {
+                return;
+            };
+            values.push(v);
+        }
+        let [notify, background, block_capture, requests] = values.as_slice() else {
+            return;
+        };
+        let choices = Choices {
+            notify: notify == "1",
+            background: background.clone(),
+            block_capture: block_capture == "1",
+        };
+        let wanted = choices.notify && background != "0" && (password || phone);
+        let file = wanted.then(|| {
+            let (own, contact) = (m.mailbox(), m.contact_mailbox());
+            WatchFile::new(&s.network.targets(), own, contact, requests == "1")
+        });
+        match &file {
+            Some(f) if s.watch_file.as_ref() != Some(f) || !desktop_watch::is_set(&self.data) => {
+                f.save(&self.data);
+            }
+            None if desktop_watch::is_set(&self.data) => desktop_watch::remove(&self.data),
+            _ => {}
+        }
+        s.watch_file = file;
+        if s.choices.as_ref() != Some(&choices) {
+            self.device.apply(&choices);
+            s.choices = Some(choices);
+        }
+    }
+
+    /// While the account is locked, something that arrives is noticed but not read. On a phone
+    /// the system does this.
+    fn watch_while_locked(&mut self) {
+        if self.session.is_some() || self.device.is_phone() || !desktop_watch::is_set(&self.data) {
+            self.watcher = None;
+            return;
+        }
+        let data = self.data.clone();
+        let w = self.watcher.get_or_insert_with(|| {
+            let (tell, rung) = mpsc::unbounded_channel();
+            let on_ring = move || {
+                let _ = tell.send(());
+            };
+            Watcher {
+                task: tokio::spawn(desktop_watch::watch(data, on_ring)),
+                rung,
+            }
+        });
+        if w.rung.try_recv().is_ok() {
+            while w.rung.try_recv().is_ok() {}
+            self.device.notify(&Notice {
+                kind: NoticeKind::Message,
+                name: None,
+            });
+        }
+    }
+
+    /// Notifications for what arrived while nobody looks at the window.
+    async fn tell(&self, events: &[ChatEvent]) {
+        let Some(s) = self.session.as_ref() else {
+            return;
+        };
+        let m = s.client.messenger();
+        if self.hidden_since.is_none() || !m.ui_setting("notify").await.is_ok_and(|v| v == "1") {
+            return;
+        }
+        let secret = has_lock(&self.data);
+        for e in events {
+            let (kind, who) = match e {
+                ChatEvent::Message { account_id, .. }
+                | ChatEvent::FileOffered { account_id, .. } => (NoticeKind::Message, account_id),
+                ChatEvent::GroupMessage {
+                    group_id,
+                    account_id,
+                    ..
+                } if *account_id != m.account_id() => (NoticeKind::Message, group_id),
+                ChatEvent::ContactRequest { account_id, .. } => (NoticeKind::Request, account_id),
+                ChatEvent::Call { account_id, signal }
+                    if matches!(signal.kind, Some(pb::call_signal::Kind::OfferSdp(_))) =>
+                {
+                    (NoticeKind::Call, account_id)
+                }
+                _ => continue,
+            };
+            let name = if secret {
+                None
+            } else {
+                m.chat_name(who).await.ok().flatten()
+            };
+            self.device.notify(&Notice { kind, name });
         }
     }
 
@@ -325,10 +514,11 @@ impl Host {
 
     /// Closes the account: keys and messages leave the memory. The server inside the app goes
     /// on, so that locking does not cut off the people who use it.
-    pub fn lock(&mut self) -> Result<(), UiError> {
+    pub async fn lock(&mut self) -> Result<(), UiError> {
         if !has_lock(&self.data) {
             return Err(UiError::NotAllowed);
         }
+        self.apply_settings().await;
         if let Some(mut s) = self.session.take() {
             self.kept_server = s.network.take_hosted();
         }
@@ -385,6 +575,15 @@ impl Host {
             s.track_call(e);
         }
         s.events.extend(events.iter().filter_map(event_view));
+        let extra = s.events.len().saturating_sub(MAX_EVENTS);
+        s.events.drain(..extra);
+        self.tell(&events).await;
+        if n.is_multiple_of(APPLY_EVERY_TICKS) {
+            self.apply_settings().await;
+        }
+        let Some(s) = self.session.as_mut() else {
+            return;
+        };
         if n.is_multiple_of(ANNOUNCE_EVERY_TICKS) {
             // Also renews the send tokens at the servers: they forget them after 44 days.
             let _ = publish(&s.client).await;
@@ -472,10 +671,12 @@ impl Host {
     /// opens. The key goes first; without it everything else is noise already.
     async fn wipe(&mut self, code: &str, name: &str) -> Result<(), UiError> {
         self.kept_server = None;
+        self.watcher = None;
         let key = replace_after_duress(&self.data, code).map_err(store_err)?;
         for end in ["", "-wal", "-shm", "-journal"] {
             let _ = std::fs::remove_file(self.data.join(format!("{DB_FILE}{end}")));
         }
+        desktop_watch::remove(&self.data);
         for dir in DATA_DIRS {
             let _ = std::fs::remove_dir_all(self.data.join(dir));
         }
@@ -508,7 +709,11 @@ impl Host {
             update,
             outbox_at: 0,
             outbox_wait: OUTBOX_FIRST_TICKS,
+            asleep: false,
+            watch_file: None,
+            choices: None,
         });
+        self.watcher = None;
         Ok(())
     }
 }

@@ -1,6 +1,7 @@
 //! Relay and full node daemon: a libp2p node that holds mailboxes within its quota.
 #![forbid(unsafe_code)]
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -8,7 +9,13 @@ use flink_mailbox::{
     AvailabilityModel, AvailabilityTable, BlobHolder, BlobHolderConfig, HolderConfig, MailboxHolder,
 };
 use flink_net::{InboundRequest, NetConfig, NetError, NodeHandle, RpcKind, start_node};
-use tokio::sync::mpsc;
+use flink_types::{decode_limited, encode_canonical, pb};
+use tokio::sync::{Notify, Semaphore, mpsc};
+
+/// How long a watcher waits for one answer; below what routers keep an idle connection for.
+const WATCH_TIME: Duration = Duration::from_secs(240);
+/// Watches answered at the same time.
+const MAX_WATCHERS: usize = 4096;
 
 /// Default disk quota for mailboxes on a desktop full node.
 pub const DEFAULT_NODE_QUOTA: u64 = 512 * 1024 * 1024;
@@ -77,13 +84,15 @@ pub async fn start_persistent_node(
 }
 
 async fn start_node_with(
-    config: NetConfig,
+    mut config: NetConfig,
     node_quota: u64,
     configure: impl FnOnce(&mut HolderConfig),
     blobs: Option<Arc<Mutex<BlobHolder>>>,
     mailboxes: Option<&std::path::Path>,
 ) -> Result<FullNode, NetError> {
     let peer_bytes = config.keypair.public().to_peer_id().to_bytes();
+    config.request_timeout = NetConfig::PATIENT;
+    config.quiet = true;
     let (handle, inbound) = start_node(config).await?;
     let mut cfg = HolderConfig::new(peer_bytes, node_quota);
     configure(&mut cfg);
@@ -106,12 +115,50 @@ fn handle_blob(blobs: Option<&Arc<Mutex<BlobHolder>>>, payload: &[u8]) -> Option
     Some(h.handle_request(payload, now_unix()))
 }
 
+fn watch_request(payload: &[u8]) -> Option<pb::MailboxWatch> {
+    match decode_limited::<pb::MailboxRequest>(payload)
+        .ok()?
+        .request?
+    {
+        pb::mailbox_request::Request::Watch(w) => Some(w),
+        _ => None,
+    }
+}
+
+/// Answers a watch once an envelope is there that the watcher has not seen, or after
+/// [`WATCH_TIME`] with nothing: then the watcher asks again, which keeps the connection open.
+async fn wait_for_mail(
+    holder: &Mutex<MailboxHolder>,
+    bell: &Notify,
+    w: pb::MailboxWatch,
+) -> Vec<u8> {
+    let end = tokio::time::Instant::now() + WATCH_TIME;
+    let request = encode_canonical(&pb::MailboxRequest {
+        request: Some(pb::mailbox_request::Request::Watch(w)),
+    });
+    loop {
+        // Before looking, so that nothing slips through in between.
+        let mut rung = std::pin::pin!(bell.notified());
+        rung.as_mut().enable();
+        let answer = match holder.lock() {
+            Ok(mut h) => h.handle_request(&request, now_unix(), 0),
+            Err(_) => Vec::new(),
+        };
+        // An empty answer means: allowed, and nothing new.
+        if !answer.is_empty() || tokio::time::timeout_at(end, rung).await.is_err() {
+            return answer;
+        }
+    }
+}
+
 async fn serve(
     mut inbound: mpsc::Receiver<InboundRequest>,
     holder: Arc<Mutex<MailboxHolder>>,
     blobs: Option<Arc<Mutex<BlobHolder>>>,
 ) {
     let mut table = AvailabilityTable::default();
+    let mut bells: HashMap<[u8; 32], Arc<Notify>> = HashMap::new();
+    let watchers = Arc::new(Semaphore::new(MAX_WATCHERS));
     let mut tick = tokio::time::interval(Duration::from_secs(3600));
     loop {
         tokio::select! {
@@ -134,15 +181,32 @@ async fn serve(
                     tracing::debug!(event = "node.unsupported_request");
                     continue;
                 }
+                if let Some(w) = watch_request(&req.payload) {
+                    if let Ok(place) = watchers.clone().try_acquire_owned() {
+                        let id = <[u8; 32]>::try_from(w.mailbox_id.as_slice()).unwrap_or_default();
+                        let bell = bells.entry(id).or_default().clone();
+                        let holder = holder.clone();
+                        tokio::spawn(async move {
+                            let answer = wait_for_mail(&holder, &bell, w).await;
+                            drop(place);
+                            req.respond(answer).await;
+                        });
+                    }
+                    continue;
+                }
                 let level = u32::from(table.level());
-                let response = match holder.lock() {
-                    Ok(mut h) => h.handle_request(&req.payload, now_unix(), level),
-                    Err(_) => Vec::new(),
+                let (response, arrived) = match holder.lock() {
+                    Ok(mut h) => (h.handle_request(&req.payload, now_unix(), level), h.take_arrivals()),
+                    Err(_) => Default::default(),
                 };
+                for bell in arrived.iter().filter_map(|id| bells.get(id)) {
+                    bell.notify_waiters();
+                }
                 req.respond(response).await;
             }
             _ = tick.tick() => {
                 table.observe(now_unix(), true);
+                bells.retain(|_, b| Arc::strong_count(b) > 1);
                 if let Ok(mut h) = holder.lock() {
                     h.expire(now_unix());
                 }

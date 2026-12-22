@@ -4,7 +4,7 @@ use flink_crypto::signal::{DeviceId, ProtocolAddress, process_prekey_bundle};
 use flink_crypto::{
     HybridVerifyingKey, account_id, create_rng, ct_eq, random_array, verify_prekey_bundle,
 };
-use flink_mailbox::{create_envelope_frame, send_token_hash};
+use flink_mailbox::{create_envelope_frame, create_hint, send_token_hash};
 use flink_store::Store;
 use flink_types::{pb, round_up_to_hour};
 
@@ -112,6 +112,7 @@ impl<S: Store> Messenger<S> {
             &mailbox_id,
             &invite_token,
             sealed,
+            create_hint(None)?,
             round_up_to_hour(now).saturating_add(TTL_HOURS),
             Some(bits),
         )

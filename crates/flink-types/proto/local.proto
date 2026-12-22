@@ -87,6 +87,10 @@ message StoredMessage {
   bytes sealed = 10;
   // Gave up delivering it.
   bool failed = 11;
+  // Accounts that confirmed it (one in a 1:1 chat, the members in a group).
+  repeated bytes delivered_to = 12;
+  // How often it was sent again because no receipt came.
+  uint32 resent = 13;
 }
 
 // An envelope no server took yet; sent again until it expires.
@@ -111,6 +115,7 @@ message HeldMailbox {
   MailboxCreate create = 1;
   repeated HeldToken tokens = 2;
   uint64 last_seen = 3;
+  bytes watch = 4;
 }
 
 // Existing device -> new device over the link channel (sealed with the link key).

@@ -332,16 +332,9 @@ impl<S: Store> Messenger<S> {
                     signal: Box::new(c),
                 }])
             }
-            (Body::Receipt(r), Origin::Contact(_)) => {
-                let ids = r
-                    .message_ids
-                    .iter()
-                    .filter_map(|m| <[u8; 16]>::try_from(m.as_slice()).ok())
-                    .collect();
-                Ok(vec![ChatEvent::Delivered {
-                    account_id: id,
-                    message_ids: ids,
-                }])
+            (Body::Receipt(r), origin @ (Origin::Contact(_) | Origin::Peer)) => {
+                let contact = matches!(origin, Origin::Contact(_));
+                self.on_receipt(id, contact, &content.group_id, &r).await
             }
             (_, Origin::Contact(_)) if accepted => Ok(vec![ChatEvent::Other {
                 account_id: id,
@@ -352,6 +345,30 @@ impl<S: Store> Messenger<S> {
                 Err(ChatError::NotAllowed)
             }
         }
+    }
+
+    /// Somebody confirms our messages: a contact in our chat, or a member in a group.
+    async fn on_receipt(
+        &self,
+        from: [u8; 32],
+        contact: bool,
+        group_id: &[u8],
+        r: &pb::Receipt,
+    ) -> Result<Vec<ChatEvent>, ChatError> {
+        let chat_id = match <[u8; 32]>::try_from(group_id) {
+            Ok(gid) if self.are_members(&gid, &from).await? => gid,
+            Err(_) if group_id.is_empty() && contact => from,
+            _ => return Err(ChatError::NotAllowed),
+        };
+        Ok(vec![ChatEvent::Delivered {
+            chat_id,
+            account_id: from,
+            message_ids: r
+                .message_ids
+                .iter()
+                .filter_map(|m| <[u8; 16]>::try_from(m.as_slice()).ok())
+                .collect(),
+        }])
     }
 
     /// A new contact request: stored as pending; the person must accept explicitly.

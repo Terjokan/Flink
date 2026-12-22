@@ -9,11 +9,14 @@ mod desktop_network;
 mod desktop_release;
 pub mod desktop_session;
 mod desktop_update;
+mod desktop_watch;
 mod os_open;
 
 pub use desktop_session::{Desktop, Host, Job};
 pub use desktop_update::UpdateConfig;
-pub use os_open::{Computer, Device};
+pub use desktop_watch::check as check_for_messages;
+pub use desktop_watch::watch as watch_for_messages;
+pub use os_open::{Choices, Computer, Device, Notice, NoticeKind};
 
 /// No crash dumps, and other programs of the same user cannot read this process's memory.
 pub fn protect_memory() {

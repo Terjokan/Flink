@@ -50,6 +50,7 @@ fn sync_tokens(h: &mut MailboxHolder, m: &Messenger<SqlStore>) {
             pb::mailbox_auth::Action::Tokens(pb::MailboxTokens {
                 add,
                 remove: vec![],
+                ..Default::default()
             }),
             NOW,
         )
@@ -456,4 +457,75 @@ fn history_is_sealed_and_the_outbox_keeps_track() {
     let page = block_on(m.history(&chat)).unwrap();
     assert_eq!((page[0].failed, page[1].failed), (false, true));
     assert_eq!(page[1].text, "a new secret");
+}
+
+/// A message that got lost is sent again once a newer one is confirmed, and a copy is known.
+#[test]
+fn a_lost_message_is_sent_again() {
+    let (mut alice, mut bob, mut h) = pair();
+    let (alice_id, bob_id) = (alice.account_id(), bob.account_id());
+    let sent = |id: [u8; 16], at: u64, text: &str| pb::StoredMessage {
+        message_id: id.to_vec(),
+        chat_id: bob_id.to_vec(),
+        outgoing: true,
+        sent_at: at,
+        text: text.into(),
+        ..Default::default()
+    };
+    // The first envelope vanishes, the second one arrives.
+    let (lost, _) = block_on(alice.send_text(&bob_id, "lost", NOW)).unwrap();
+    block_on(alice.save_message(&sent(lost, NOW - 1000, "lost"))).unwrap();
+    let (fine, out) = block_on(alice.send_text(&bob_id, "fine", NOW)).unwrap();
+    block_on(alice.save_message(&sent(fine, NOW, "fine"))).unwrap();
+    deliver(&mut h, out);
+    assert_eq!(receive(&mut h, &mut bob).len(), 1);
+
+    let receipts = block_on(bob.create_receipts(&alice_id, None, &[fine], NOW)).unwrap();
+    deliver(&mut h, receipts);
+    let events = receive(&mut h, &mut alice);
+    let [
+        ChatEvent::Delivered {
+            chat_id,
+            account_id,
+            message_ids,
+        },
+    ] = events.as_slice()
+    else {
+        panic!("{events:?}")
+    };
+    assert_eq!(
+        (chat_id, account_id, message_ids.as_slice()),
+        (&bob_id, &bob_id, &[fine][..])
+    );
+    let newest = block_on(alice.mark_delivered(chat_id, account_id, message_ids)).unwrap();
+    assert_eq!(newest, Some(NOW));
+
+    let again = block_on(alice.resend_lost(&bob_id, NOW, NOW)).unwrap();
+    assert_eq!(again.len(), 1);
+    deliver(&mut h, again);
+    let events = receive(&mut h, &mut bob);
+    assert!(
+        matches!(&events[..], [ChatEvent::Message { message_id, text, .. }]
+            if *message_id == lost && text == "lost"),
+        "{events:?}"
+    );
+    // Not again right away, and a known id is recognised.
+    assert!(
+        block_on(alice.resend_lost(&bob_id, NOW, NOW))
+            .unwrap()
+            .is_empty()
+    );
+    let got = pb::StoredMessage {
+        message_id: lost.to_vec(),
+        chat_id: alice_id.to_vec(),
+        ..Default::default()
+    };
+    assert!(!block_on(bob.is_known_message(&got)).unwrap());
+    block_on(bob.save_message(&got)).unwrap();
+    assert!(block_on(bob.is_known_message(&got)).unwrap());
+    // A receipt marks only what we sent.
+    assert_eq!(
+        block_on(bob.mark_delivered(&alice_id, &alice_id, &[lost])).unwrap(),
+        None
+    );
 }

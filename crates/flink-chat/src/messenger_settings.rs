@@ -5,7 +5,7 @@ use flink_store::{Store, Table};
 use crate::{ChatError, Messenger};
 
 /// Keys the UI may read and write, with their default values.
-pub const UI_SETTINGS: [(&str, &str); 10] = [
+pub const UI_SETTINGS: [(&str, &str); 14] = [
     ("lang", ""),
     ("big_text", "0"),
     ("theme", "dark"),
@@ -20,6 +20,15 @@ pub const UI_SETTINGS: [(&str, &str); 10] = [
     ("auto_lock", "0"),
     // Fetch signed updates and offer to install them.
     ("auto_update", "1"),
+    // Tell the person about new messages while Flink is not in front.
+    ("notify", "1"),
+    // Computer: 1 keeps running when the window is closed. Phone: 1 looks for messages now and
+    // then, 2 stays connected. 0: neither.
+    ("background", "1"),
+    // The system refuses pictures of the window (Android, Windows).
+    ("block_capture", "1"),
+    // Message texts show only while pointed at or tapped.
+    ("hide_messages", "0"),
 ];
 const MAX_SETTING_LEN: usize = 16;
 

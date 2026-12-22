@@ -36,3 +36,9 @@ pub fn storage_proof(challenge: &[u8], frame: &[u8]) -> [u8; 32] {
     h.update(frame);
     *h.finalize().as_bytes()
 }
+
+/// What a holder keeps of a watch token. (The token itself comes from its own context, so it
+/// can never be a send token.)
+pub fn watch_hash(token: &[u8; 32]) -> [u8; 32] {
+    send_token_hash(token)
+}

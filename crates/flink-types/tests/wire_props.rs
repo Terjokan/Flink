@@ -159,7 +159,7 @@ never_panics!(fuzz_group_state, pb::GroupState);
 proptest! {
     #[test]
     fn envelope_round_trip(sealed in proptest::collection::vec(any::<u8>(), 0..60_000), hour in any::<u64>()) {
-        let e = pb::Envelope { protocol_version: 1, mailbox_id: vec![1; 32], expires_hour: hour, send_token: vec![2; 32], sealed, pow_nonce: vec![] };
+        let e = pb::Envelope { protocol_version: 1, mailbox_id: vec![1; 32], expires_hour: hour, send_token: vec![2; 32], sealed, pow_nonce: vec![], hint: vec![3; 24] };
         let bytes = encode_canonical(&e);
         let frame = flink_types::pad_frame(&bytes).unwrap();
         let inner = flink_types::unpad_frame(&frame).unwrap();

@@ -79,6 +79,8 @@ pub struct MessageView {
     pub text: String,
     pub sent_at: u64,
     pub delivered: bool,
+    /// How many people confirmed it (of interest in groups).
+    pub arrived: usize,
     /// No server took it yet; it is sent again by itself.
     pub waiting: bool,
     /// Given up after two weeks.

@@ -15,6 +15,9 @@ message Envelope {
   bytes sealed = 5;
   // Optional proof of work, only for contact-request mailboxes.
   bytes pow_nonce = 6;
+  // 8 random bytes and a 16 byte MAC, or 24 random bytes: only the recipient can tell whether
+  // the person should be notified (D-080). Holders cannot.
+  bytes hint = 7;
 }
 
 // Inside the sealed layer, after decryption by the recipient device.

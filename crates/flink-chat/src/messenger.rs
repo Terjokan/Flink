@@ -8,7 +8,7 @@ use flink_crypto::{
     AccountSeed, Context, DeviceIdentity, HybridSigningKey, HybridVerifyingKey, SecretBytes,
     SenderContext, account_id, blake3_hash, create_rng, hkdf_sha256_32, random_array, seal_message,
 };
-use flink_mailbox::{MailboxOwner, create_envelope_frame, send_token_hash};
+use flink_mailbox::{MailboxOwner, create_envelope_frame, create_hint, hint_key, send_token_hash};
 use flink_store::{Store, Table};
 use flink_types::limits::MAX_TEXT;
 use flink_types::{
@@ -113,6 +113,16 @@ pub(crate) struct MessengerParts<S: Store> {
     pub contact_mailbox: MailboxOwner,
     pub token_seed: SecretBytes<32>,
     pub display_name: String,
+}
+
+/// Only what a person wrote or a call rings; receipts, keys and changes of state do not.
+fn rings(content: &pb::ChatContent) -> bool {
+    use pb::chat_content::Body;
+    match &content.body {
+        Some(Body::Text(_) | Body::File(_) | Body::GroupText(_)) => true,
+        Some(Body::Call(c)) => matches!(c.kind, Some(pb::call_signal::Kind::OfferSdp(_))),
+        _ => false,
+    }
 }
 
 impl<S: Store> Messenger<S> {
@@ -520,21 +530,24 @@ impl<S: Store> Messenger<S> {
         Ok(seal_message(&ctx, &address, &msg, &content.group_id, &&self.signal, now).await?)
     }
 
-    /// A padded envelope for a device's mailbox.
+    /// A padded envelope for a device's mailbox. `ring`: the person should be notified.
     pub(crate) fn envelope(
         mailbox_secret: &[u8],
         token: &[u8],
         peer_id: &str,
         sealed: Vec<u8>,
+        ring: bool,
         now: u64,
     ) -> Result<OutgoingEnvelope, ChatError> {
         let secret = SecretBytes::try_from_slice(mailbox_secret).ok_or(ChatError::NotAllowed)?;
         let mailbox_id = MailboxOwner::id_of(&secret);
         let token: [u8; 32] = token.try_into().map_err(|_| ChatError::NotAllowed)?;
+        let key = ring.then(|| hint_key(&secret));
         let frame = create_envelope_frame(
             &mailbox_id,
             &token,
             sealed,
+            create_hint(key.as_ref())?,
             round_up_to_hour(now).saturating_add(TTL_HOURS),
             None,
         )
@@ -564,6 +577,7 @@ impl<S: Store> Messenger<S> {
             &device.send_token,
             &device.peer_id,
             sealed,
+            rings(content),
             now,
         )
     }

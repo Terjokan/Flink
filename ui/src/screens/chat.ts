@@ -47,6 +47,13 @@ async function openLink(app: App, raw: string): Promise<void> {
   }
 }
 
+// Whether a sent message reached the other side: only the recipient's device can confirm that.
+function arrival(app: App, m: StoredMessage, group: string | null): string {
+  if (!m.delivered) return `✓ ${t("chat.sent")}`;
+  const others = group ? (app.data.groups.find((g) => g.id === group)?.members.length ?? 1) - 1 : 1;
+  return `✓✓ ${m.arrived < others ? t("chat.delivered_some", { n: m.arrived, all: others }) : t("chat.delivered")}`;
+}
+
 function messageText(app: App, s: string): HTMLElement {
   const p = h("p", { attrs: { class: "text", dir: "auto" } });
   for (const piece of splitLinks(cleanText(s))) {
@@ -230,7 +237,7 @@ export function chatScreen(id: string, name: string, group: boolean): Screen {
         files.set(m.id, file);
       }
       const bad = failed.has(m.id) || m.failed;
-      const note = bad ? h("p", { attrs: { class: "problem" } }, t("chat.not_delivered")) : m.waiting ? h("p", { attrs: { class: "delivered" } }, t("chat.queued")) : m.outgoing && m.delivered ? h("p", { attrs: { class: "delivered" } }, t("chat.delivered")) : null;
+      const note = bad ? h("p", { attrs: { class: "problem" } }, t("chat.not_delivered")) : m.waiting ? h("p", { attrs: { class: "delivered" } }, t("chat.queued")) : m.outgoing ? h("p", { attrs: { class: "delivered" } }, arrival(app, m, group ? id : null)) : null;
       rows.push(line(author, m.sentAt, [m.text ? messageText(app, m.text) : null, file], note, bad ? " failed" : ""));
     }
     for (const d of drafts) rows.push(line(me.accountId, Math.floor(Date.now() / 1000), [messageText(app, d.text)], h("p", { attrs: { class: "delivered" } }, t("chat.sending")), " sending"));

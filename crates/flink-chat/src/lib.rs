@@ -16,6 +16,7 @@ mod messenger_devices;
 mod messenger_groups;
 mod messenger_history;
 mod messenger_outbox;
+mod messenger_receipts;
 mod messenger_receive;
 mod messenger_settings;
 mod outgoing_envelope;

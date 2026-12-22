@@ -655,3 +655,63 @@ fn update_from_draft_to_installation() {
         let _ = std::fs::remove_dir_all(&dir);
     });
 }
+
+/// A locked app notices a message without being able to read it, and is not fooled by receipts.
+#[test]
+fn locked_app_rings_and_receipts_confirm() {
+    run(background_scenario);
+}
+
+async fn background_scenario() {
+    let dir = temp("background");
+    let (_nodes, boot) = relays(&dir).await;
+    let (a_dir, b_dir) = (dir.join("a"), dir.join("b"));
+    let mut a = Host::new(a_dir.clone(), dir.join("ad"), boot.clone());
+    let mut b = Host::new(b_dir.clone(), dir.join("bd"), boot);
+    create(&mut a, "Alice").await;
+    create(&mut b, "Bob").await;
+    let (a_id, b_id) = befriend(&mut a, &mut b).await;
+    let look =
+        |d: &Path| flink_desktop::check_for_messages(d.to_path_buf(), Duration::from_secs(6));
+
+    // A message that is read is confirmed; the receipt does not ring at the locked sender.
+    let sent = json!({ "id": b_id, "text": "one" });
+    call(&mut a, "send_text", sent).await;
+    call(&mut a, "lock", json!({})).await;
+    wait_event(&mut b, "message").await;
+    assert!(!look(&a_dir).await, "a receipt must not ring");
+    let word = json!({ "passphrase": "a long passphrase" });
+    call(&mut a, "unlock", word.clone()).await;
+    wait_event(&mut a, "delivered").await;
+    let mine = last(&mut a, &b_id).await;
+    assert_eq!(
+        (&mine["delivered"], &mine["arrived"]),
+        (&json!(true), &json!(1))
+    );
+
+    // Bob is locked: a message rings once, and nothing on disk names a person.
+    call(&mut b, "lock", json!({})).await;
+    let file = std::fs::read_to_string(b_dir.join("background.json")).unwrap();
+    assert!(!file.contains("Alice") && !file.contains(&a_id));
+    assert!(!look(&b_dir).await, "nothing has come yet");
+    call(&mut a, "send_text", json!({ "id": b_id, "text": "two" })).await;
+    assert!(look(&b_dir).await, "the message rings");
+    assert!(!look(&b_dir).await, "and only once");
+    assert_eq!(last(&mut a, &b_id).await["delivered"], json!(false));
+    call(&mut b, "unlock", word).await;
+    wait_event(&mut b, "message").await;
+    assert_eq!(last(&mut b, &a_id).await["text"], json!("two"));
+    wait_event(&mut a, "delivered").await;
+
+    // Switched off: the file goes, and locking leaves nothing behind.
+    call(
+        &mut b,
+        "set_setting",
+        json!({ "key": "notify", "value": "0" }),
+    )
+    .await;
+    call(&mut b, "lock", json!({})).await;
+    assert!(!b_dir.join("background.json").exists());
+    drop((a, b));
+    let _ = std::fs::remove_dir_all(&dir);
+}

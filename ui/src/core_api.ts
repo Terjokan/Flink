@@ -84,6 +84,8 @@ export interface StoredMessage {
   text: string;
   sentAt: number;
   delivered: boolean;
+  // How many people confirmed it (of interest in groups).
+  arrived: number;
   // No server took it yet; the core sends it again by itself.
   waiting: boolean;
   // Given up after two weeks.

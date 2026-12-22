@@ -154,7 +154,7 @@ fn note(links: &SharedLinks, peer: PeerId, up: bool) {
     }
 }
 
-async fn connect(net: &NodeHandle, (peer, addr): &Server) -> bool {
+pub async fn connect(net: &NodeHandle, (peer, addr): &Server) -> bool {
     let attempt = async {
         let _ = net.add_peer(*peer, addr.clone()).await;
         if net.handshake(*peer).await.is_ok() {
@@ -338,6 +338,28 @@ impl Network {
         }
         self.task.abort();
         self.task = tokio::spawn(keep_linked(self.net.clone(), self.links.clone()));
+    }
+
+    /// Every server this account uses, for the background watch.
+    pub fn targets(&self) -> Vec<Server> {
+        self.links
+            .lock()
+            .map(|l| l.targets.clone())
+            .unwrap_or_default()
+    }
+
+    /// Ends all connections until [`Self::wake`] (a phone app in the background).
+    pub async fn sleep(&mut self) {
+        self.task.abort();
+        if let Ok(mut l) = self.links.lock() {
+            l.up.clear();
+        }
+        self.net.sleep(true).await;
+    }
+
+    pub async fn wake(&mut self) {
+        self.net.sleep(false).await;
+        self.relink();
     }
 
     async fn wait_online(&self, patience: Duration) {

@@ -163,7 +163,7 @@ impl<S: Store> Messenger<S> {
         self.put_sealed(&self.seal_stored(m)?).await
     }
 
-    async fn put_sealed(&self, m: &pb::StoredMessage) -> Result<(), ChatError> {
+    pub(crate) async fn put_sealed(&self, m: &pb::StoredMessage) -> Result<(), ChatError> {
         let key = history_key(&m.chat_id, m.sent_at, &m.message_id);
         self.store()
             .put(Table::Messages, &key, &encode_canonical(m))
@@ -220,19 +220,12 @@ impl<S: Store> Messenger<S> {
             .collect())
     }
 
-    /// Marks a sent message as delivered.
-    pub async fn mark_delivered(
+    /// The newest messages of a chat, unopened.
+    pub(crate) async fn recent_sealed(
         &self,
         chat_id: &[u8; 32],
-        message_id: &[u8],
-    ) -> Result<(), ChatError> {
-        for mut m in self.sealed_history(chat_id, HISTORY_PAGE).await? {
-            if m.message_id == message_id && !m.delivered {
-                m.delivered = true;
-                self.put_sealed(&m).await?;
-            }
-        }
-        Ok(())
+    ) -> Result<Vec<pb::StoredMessage>, ChatError> {
+        self.sealed_history(chat_id, HISTORY_PAGE).await
     }
 
     /// Marks a sent message that no server ever took.

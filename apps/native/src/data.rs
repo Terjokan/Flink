@@ -53,6 +53,7 @@ pub struct Message {
     pub text: String,
     pub sent_at: i64,
     pub delivered: bool,
+    pub arrived: usize,
     pub waiting: bool,
     pub failed: bool,
     pub hidden: bool,

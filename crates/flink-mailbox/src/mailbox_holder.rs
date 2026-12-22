@@ -1,14 +1,15 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use flink_crypto::{Context, HybridVerifyingKey, pow_valid, verify_object};
+use flink_types::limits::{HINT_LEN, MAX_HINTS};
 use flink_types::{
     TypeTag, VersionPolicy, decode_canonical, decode_limited, encode_canonical, pb,
     round_up_to_hour, unpad_frame,
 };
 
 use crate::mailbox_files::MailboxFiles;
-use crate::mailbox_rules::{envelope_id, send_token_hash, storage_proof};
+use crate::mailbox_rules::{envelope_id, send_token_hash, storage_proof, watch_hash};
 use crate::{
     CONTACT_MAX_ENVELOPE, CONTACT_POW_BITS, DEFAULT_MAILBOX_QUOTA, MAILBOX_POW_BITS,
     MAILBOX_ROTATION_SECS, MAX_TTL_HOURS, MailboxError,
@@ -57,6 +58,7 @@ impl HolderConfig {
 struct StoredEnvelope {
     frame: Vec<u8>,
     expires_hour: u64,
+    hint: Vec<u8>,
 }
 
 struct Mailbox {
@@ -70,6 +72,8 @@ struct Mailbox {
     envelopes: BTreeMap<[u8; 32], StoredEnvelope>,
     contact_hour: u64,
     contact_count: u32,
+    /// Hash of the token that may watch it.
+    watch: Vec<u8>,
 }
 
 /// Everything a holder node keeps for the mailboxes assigned to it. Bounded by quotas.
@@ -80,6 +84,8 @@ pub struct MailboxHolder {
     nonces: HashMap<Vec<u8>, u64>,
     /// Where mailboxes are kept (None: in memory only).
     disk: Option<MailboxFiles>,
+    /// Mailboxes that got an envelope since [`Self::take_arrivals`].
+    arrivals: Vec<[u8; 32]>,
 }
 
 fn id32(bytes: &[u8]) -> Result<[u8; 32], MailboxError> {
@@ -94,6 +100,7 @@ impl MailboxHolder {
             used_total: 0,
             nonces: HashMap::new(),
             disk: None,
+            arrivals: Vec::new(),
         }
     }
 
@@ -112,6 +119,7 @@ impl MailboxHolder {
             let Some(mb) = this.mailboxes.get_mut(&id) else {
                 continue;
             };
+            mb.watch = record.watch;
             for t in record.tokens {
                 if let Ok(h) = id32(&t.hash) {
                     mb.tokens.insert(h, t.valid_until);
@@ -132,6 +140,7 @@ impl MailboxHolder {
                     StoredEnvelope {
                         frame,
                         expires_hour: env.expires_hour,
+                        hint: env.hint,
                     },
                 );
             }
@@ -159,6 +168,7 @@ impl MailboxHolder {
                     })
                     .collect(),
                 last_seen: mb.last_seen,
+                watch: mb.watch.clone(),
             },
         )
     }
@@ -223,6 +233,7 @@ impl MailboxHolder {
                 envelopes: BTreeMap::new(),
                 contact_hour: 0,
                 contact_count: 0,
+                watch: Vec::new(),
             },
         );
         Ok(id)
@@ -305,9 +316,11 @@ impl MailboxHolder {
             StoredEnvelope {
                 frame: frame.to_vec(),
                 expires_hour: env.expires_hour,
+                hint: env.hint,
             },
         );
         self.used_total = used_total.saturating_add(len);
+        self.arrivals.push(mailbox_id);
         Ok(id)
     }
 
@@ -416,9 +429,47 @@ impl MailboxHolder {
                     mb.tokens
                         .insert(h, now_unix.saturating_add(TOKEN_LIFETIME_SECS));
                 }
+                if !t.watch.is_empty() {
+                    mb.watch = t.watch;
+                }
                 Ok((Vec::new(), true))
             }
         }
+    }
+
+    /// Hints of waiting envelopes the watcher has not seen. Being watched counts as a visit of
+    /// the owner, so the mailbox of a phone in a drawer is not given up.
+    pub fn watch(
+        &mut self,
+        w: &pb::MailboxWatch,
+        now_unix: u64,
+    ) -> Result<Vec<Vec<u8>>, MailboxError> {
+        let id = id32(&w.mailbox_id)?;
+        let mb = self
+            .mailboxes
+            .get_mut(&id)
+            .ok_or(MailboxError::UnknownMailbox)?;
+        if mb.watch.is_empty() || mb.watch != watch_hash(&id32(&w.token)?) {
+            return Err(MailboxError::Unauthorised);
+        }
+        let seen: HashSet<&[u8]> = w.seen.iter().map(Vec::as_slice).collect();
+        let new = mb
+            .envelopes
+            .values()
+            .filter(|e| e.hint.len() == HINT_LEN && !seen.contains(e.hint.as_slice()))
+            .take(MAX_HINTS)
+            .map(|e| e.hint.clone())
+            .collect();
+        if now_unix.saturating_sub(mb.last_seen) >= SEEN_RESOLUTION_SECS {
+            mb.last_seen = now_unix;
+            self.save(&id)?;
+        }
+        Ok(new)
+    }
+
+    /// Mailboxes that got something since the last call: their watchers are woken.
+    pub fn take_arrivals(&mut self) -> Vec<[u8; 32]> {
+        std::mem::take(&mut self.arrivals)
     }
 
     /// Drops everything past its TTL.
@@ -515,6 +566,14 @@ impl MailboxHolder {
                 },
                 None => fail(MailboxError::UnknownMailbox),
             },
+            // The daemon waits with the answer; here it is given at once.
+            Some(Request::Watch(w)) => {
+                self.watch(&w, now_unix)
+                    .map_or_else(fail, |hints| pb::MailboxResponse {
+                        hints,
+                        ..Default::default()
+                    })
+            }
             None => fail(MailboxError::Malformed),
         }
     }

@@ -36,6 +36,7 @@ fn message_view(m: &pb::StoredMessage, waiting: bool) -> MessageView {
         text: m.text.clone(),
         sent_at: m.sent_at,
         delivered: m.delivered,
+        arrived: m.delivered_to.len(),
         sender: hex(&m.sender_account),
         file: m.file.as_ref().map(|f| FileView {
             name: sanitize_file_name(&f.name),
@@ -266,9 +267,7 @@ pub fn event_view(e: &ChatEvent) -> Option<UiEventView> {
         ChatEvent::GroupMessage { group_id, .. } => UiEventView::Message {
             chat: hex(group_id),
         },
-        ChatEvent::Delivered { account_id, .. } => UiEventView::Delivered {
-            chat: hex(account_id),
-        },
+        ChatEvent::Delivered { chat_id, .. } => UiEventView::Delivered { chat: hex(chat_id) },
         ChatEvent::GroupUpdated { group_id, .. } => UiEventView::Group { id: hex(group_id) },
         ChatEvent::FileOffered {
             account_id, name, ..

@@ -1,15 +1,16 @@
 use crate::limits::{
-    DEVICE_ID_LEN, ED25519_PUBLIC_LEN, ED25519_SIGNATURE_LEN, HASH_LEN, KYBER_1024_CIPHERTEXT_LEN,
-    KYBER_1024_PUBLIC_LEN, MASTER_SET_SIZE, MAX_ACCOUNT_DEVICES, MAX_ARTIFACTS, MAX_AUDIT_ROOTS,
-    MAX_BOOTSTRAP_NODES, MAX_CALL_PARTICIPANTS, MAX_CHAT_CONTENT, MAX_CHUNK_CIPHERTEXT, MAX_CHUNKS,
-    MAX_DELETE_IDS, MAX_DISPLAY_NAME, MAX_FETCH_ENVELOPES, MAX_FILE_NAME, MAX_FILE_SIZE, MAX_FRAME,
-    MAX_GROUP_DEVICES, MAX_GROUP_MEMBERS, MAX_GROUP_TITLE, MAX_HOLDERS, MAX_INVITE,
-    MAX_KEPT_ROTATIONS, MAX_MAILBOX_RESPONSE, MAX_MANIFEST, MAX_MASTER_SIGNATURES,
-    MAX_MASTER_SIGNED, MAX_MIME, MAX_MIRRORS, MAX_NONCE, MAX_POW_NONCE, MAX_PROOF, MAX_RECEIPT_IDS,
-    MAX_REGISTRY_VALUE, MAX_RELAY_HOSTS, MAX_SDP, MAX_SEALED, MAX_SHORT_STRING, MAX_SIGNAL_MESSAGE,
-    MAX_SIGNED_BODY, MAX_SIGNED_OBJECT, MAX_TEXT, MAX_TOKEN_UPDATES, MAX_TURN_SERVERS, MAX_URL_LEN,
-    MAX_URLS, MAX_WITNESSES, ML_DSA_65_PUBLIC_LEN, ML_DSA_65_SIGNATURE_LEN, NAME_MAX,
-    SIGNAL_IDENTITY_KEY_LEN, X25519_PUBLIC_LEN,
+    DEVICE_ID_LEN, ED25519_PUBLIC_LEN, ED25519_SIGNATURE_LEN, HASH_LEN, HINT_LEN,
+    KYBER_1024_CIPHERTEXT_LEN, KYBER_1024_PUBLIC_LEN, MASTER_SET_SIZE, MAX_ACCOUNT_DEVICES,
+    MAX_ARTIFACTS, MAX_AUDIT_ROOTS, MAX_BOOTSTRAP_NODES, MAX_CALL_PARTICIPANTS, MAX_CHAT_CONTENT,
+    MAX_CHUNK_CIPHERTEXT, MAX_CHUNKS, MAX_DELETE_IDS, MAX_DISPLAY_NAME, MAX_FETCH_ENVELOPES,
+    MAX_FILE_NAME, MAX_FILE_SIZE, MAX_FRAME, MAX_GROUP_DEVICES, MAX_GROUP_MEMBERS, MAX_GROUP_TITLE,
+    MAX_HINTS, MAX_HOLDERS, MAX_INVITE, MAX_KEPT_ROTATIONS, MAX_MAILBOX_RESPONSE, MAX_MANIFEST,
+    MAX_MASTER_SIGNATURES, MAX_MASTER_SIGNED, MAX_MIME, MAX_MIRRORS, MAX_NONCE, MAX_POW_NONCE,
+    MAX_PROOF, MAX_RECEIPT_IDS, MAX_REGISTRY_VALUE, MAX_RELAY_HOSTS, MAX_SDP, MAX_SEALED,
+    MAX_SHORT_STRING, MAX_SIGNAL_MESSAGE, MAX_SIGNED_BODY, MAX_SIGNED_OBJECT, MAX_TEXT,
+    MAX_TOKEN_UPDATES, MAX_TURN_SERVERS, MAX_URL_LEN, MAX_URLS, MAX_WITNESSES,
+    ML_DSA_65_PUBLIC_LEN, ML_DSA_65_SIGNATURE_LEN, NAME_MAX, SIGNAL_IDENTITY_KEY_LEN,
+    X25519_PUBLIC_LEN,
 };
 use crate::pb::call_signal::Kind;
 use crate::pb::chat_content::Body;
@@ -172,6 +173,7 @@ impl Validate for pb::Envelope {
         exact("mailbox_id", &self.mailbox_id, HASH_LEN)?;
         exact("send_token", &self.send_token, HASH_LEN)?;
         max_len("sealed", self.sealed.len(), MAX_SEALED)?;
+        exact_or_empty("hint", &self.hint, HINT_LEN)?;
         max_len("pow_nonce", self.pow_nonce.len(), MAX_POW_NONCE)
     }
 }
@@ -218,7 +220,8 @@ impl Validate for pb::MailboxAuth {
             }
             pb::mailbox_auth::Action::Tokens(t) => {
                 hashes("add", &t.add, MAX_TOKEN_UPDATES)?;
-                hashes("remove", &t.remove, MAX_TOKEN_UPDATES)
+                hashes("remove", &t.remove, MAX_TOKEN_UPDATES)?;
+                exact_or_empty("watch", &t.watch, HASH_LEN)
             }
         }
     }
@@ -246,6 +249,11 @@ impl Validate for pb::MailboxRequest {
                 exact("envelope_id", &p.envelope_id, HASH_LEN)?;
                 exact("challenge", &p.challenge, HASH_LEN)
             }
+            pb::mailbox_request::Request::Watch(w) => {
+                exact("mailbox_id", &w.mailbox_id, HASH_LEN)?;
+                exact("token", &w.token, HASH_LEN)?;
+                hints(&w.seen)
+            }
         }
     }
 }
@@ -261,6 +269,7 @@ impl Validate for pb::MailboxResponse {
         self.envelopes
             .iter()
             .try_for_each(|e| max_len("envelope", e.len(), MAX_FRAME))?;
+        hints(&self.hints)?;
         if let Some(p) = &self.probe {
             exact("proof", &p.proof, HASH_LEN)?;
             if p.availability_level > 3 {
@@ -269,6 +278,11 @@ impl Validate for pb::MailboxResponse {
         }
         Ok(())
     }
+}
+
+fn hints(all: &[Vec<u8>]) -> Result<(), WireError> {
+    max_len("hints", all.len(), MAX_HINTS)?;
+    all.iter().try_for_each(|h| exact("hint", h, HINT_LEN))
 }
 
 fn check_master_set(s: &pb::MasterSet) -> Result<(), WireError> {
@@ -833,6 +847,10 @@ impl Validate for pb::StoredMessage {
         }
         max_len("text", self.text.len(), MAX_TEXT)?;
         max_len("sealed", self.sealed.len(), 96 * 1024)?;
+        max_len("delivered_to", self.delivered_to.len(), MAX_GROUP_MEMBERS)?;
+        self.delivered_to
+            .iter()
+            .try_for_each(|a| exact("delivered_to", a, HASH_LEN))?;
         self.file.as_ref().map_or(Ok(()), check_file_manifest)
     }
 }
@@ -853,6 +871,7 @@ impl Validate for pb::HeldMailbox {
         exact("mailbox_id", &c.mailbox_id, HASH_LEN)?;
         check_hybrid_key(required("owner_key", c.owner_key.as_ref())?)?;
         max_len("tokens", self.tokens.len(), 4096)?;
+        exact_or_empty("watch", &self.watch, HASH_LEN)?;
         self.tokens
             .iter()
             .try_for_each(|t| exact("hash", &t.hash, HASH_LEN))

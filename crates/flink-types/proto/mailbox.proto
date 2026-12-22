@@ -40,6 +40,8 @@ message MailboxTokens {
   // BLAKE3 hashes of send tokens.
   repeated bytes add = 1;
   repeated bytes remove = 2;
+  // Hash of the token that may watch this mailbox (empty: unchanged).
+  bytes watch = 3;
 }
 
 message StorageProbe {
@@ -62,6 +64,15 @@ message MailboxAuthRequest {
   SignedObject auth = 2;
 }
 
+// Asks to be told when something arrives. The holder answers at once if there is an envelope
+// whose hint is not in `seen`, otherwise when one arrives or after some minutes. The token
+// permits nothing else: no fetching, no deleting (D-081).
+message MailboxWatch {
+  bytes mailbox_id = 1;
+  bytes token = 2;
+  repeated bytes seen = 3;
+}
+
 message MailboxRequest {
   oneof request {
     MailboxCreate create = 1;
@@ -71,6 +82,7 @@ message MailboxRequest {
     StorageProbe probe = 4;
     // Replication between holders: padded envelope frame plus its expiry.
     bytes replicate = 5;
+    MailboxWatch watch = 6;
   }
 }
 
@@ -78,6 +90,8 @@ message MailboxResponse {
   uint32 status = 1;
   repeated bytes envelopes = 2;
   StorageProbeReply probe = 3;
+  // Answer to a watch: hints of the envelopes that were not seen yet.
+  repeated bytes hints = 4;
 }
 
 // Encrypted file blobs (spec section 4): chunks verified against their hashes by holders and

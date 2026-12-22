@@ -130,6 +130,12 @@ async fn account(
     (c, keypair)
 }
 
+/// Sent messages of a chat without a receipt.
+async fn unconfirmed(c: &FlinkClient<SqlStore>, chat: &[u8; 32]) -> usize {
+    let all = c.messenger().history(chat).await.unwrap();
+    all.iter().filter(|m| m.outgoing && !m.delivered).count()
+}
+
 fn stored(nodes: &[FullNode]) -> usize {
     nodes
         .iter()
@@ -229,6 +235,12 @@ async fn scenario() {
     assert_eq!(stored(&nodes), 0);
     let ev = receive_until(&mut alice, |e| !texts(e).is_empty()).await;
     assert_eq!(texts(&ev), vec!["direct hello".to_string()]);
+    // The receipt marks it at Bob's.
+    receive_until(&mut bob, |e| {
+        e.iter().any(|x| matches!(x, ChatEvent::Delivered { .. }))
+    })
+    .await;
+    assert_eq!(unconfirmed(&bob, &alice_id).await, 0);
 
     // Alice goes offline.
     alice.net().shutdown().await;
@@ -261,6 +273,16 @@ async fn scenario() {
         .unwrap();
     let ev = receive_until(&mut bob, |e| !texts(e).is_empty()).await;
     assert_eq!(texts(&ev), vec!["back online".to_string()]);
+    // What waited for her at the servers is confirmed as well.
+    for _ in 0..50 {
+        if unconfirmed(&bob, &alice_id).await == 0 {
+            break;
+        }
+        bob.receive(now_unix()).await.unwrap();
+        sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(unconfirmed(&bob, &alice_id).await, 0);
+    assert!(alice.messenger().outbox().await.unwrap().is_empty());
 }
 
 /// Performance (spec section 10): local 1:1 message latency, both devices online on localhost.

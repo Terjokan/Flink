@@ -1918,6 +1918,7 @@ dependencies = [
  "flink-mailbox",
  "flink-net",
  "flink-registry",
+ "flink-types",
  "tokio",
  "tracing",
 ]

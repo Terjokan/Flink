@@ -4,7 +4,7 @@
 
 use flink_mailbox::{
     BlobHolder, BlobHolderConfig, HolderConfig, MailboxError, MailboxHolder, MailboxOwner,
-    create_envelope_frame, storage_proof,
+    create_envelope_frame, create_hint, hint_key, hint_rings, storage_proof, watch_hash,
 };
 use flink_types::{pb, round_up_to_hour};
 
@@ -26,6 +26,7 @@ fn setup(node_quota: u64) -> (MailboxHolder, MailboxOwner, [u8; 32]) {
             pb::mailbox_auth::Action::Tokens(pb::MailboxTokens {
                 add: vec![hash.to_vec()],
                 remove: vec![],
+                ..Default::default()
             }),
             NOW,
         )
@@ -39,6 +40,7 @@ fn frame(owner: &MailboxOwner, token: &[u8; 32], size: usize, hours: u64) -> Vec
         &owner.id(),
         token,
         vec![7; size],
+        [0; 24],
         round_up_to_hour(NOW) + hours,
         None,
     )
@@ -94,6 +96,7 @@ fn revoked_and_expired_token_refused() {
         &owner.id(),
         &token,
         vec![1; 10],
+        [0; 24],
         round_up_to_hour(later) + 1,
         None,
     )
@@ -107,6 +110,7 @@ fn revoked_and_expired_token_refused() {
             pb::mailbox_auth::Action::Tokens(pb::MailboxTokens {
                 add: vec![],
                 remove: vec![hash.to_vec()],
+                ..Default::default()
             }),
             NOW,
         )
@@ -127,6 +131,7 @@ fn quotas() {
             &owner.id(),
             &token,
             vec![i; 60_000],
+            [0; 24],
             round_up_to_hour(NOW) + 2,
             None,
         )
@@ -138,6 +143,7 @@ fn quotas() {
         &owner.id(),
         &token,
         vec![99; 60_000],
+        [0; 24],
         round_up_to_hour(NOW) + 2,
         None,
     )
@@ -166,6 +172,7 @@ fn oversize_and_malformed_frames_refused() {
             &owner.id(),
             &token,
             vec![0; 70_000],
+            [0; 24],
             round_up_to_hour(NOW) + 1,
             None
         )
@@ -184,6 +191,7 @@ fn ttl_limits() {
         &owner.id(),
         &token,
         vec![1],
+        [0; 24],
         round_up_to_hour(NOW) - 1,
         None,
     )
@@ -298,18 +306,29 @@ fn contact_requests_need_pow_and_are_rate_limited() {
     let owner = MailboxOwner::create().unwrap();
     h.create(&owner.create_request(0, 4, true), 0).unwrap();
     let exp = round_up_to_hour(NOW) + 24;
-    let no_pow = create_envelope_frame(&owner.id(), &[0; 32], vec![1; 100], exp, None).unwrap();
+    let no_pow =
+        create_envelope_frame(&owner.id(), &[0; 32], vec![1; 100], [0; 24], exp, None).unwrap();
     assert_eq!(h.put(&no_pow, NOW), Err(MailboxError::ProofOfWork));
-    let big = create_envelope_frame(&owner.id(), &[0; 32], vec![1; 17_000], exp, Some(10)).unwrap();
+    let big = create_envelope_frame(
+        &owner.id(),
+        &[0; 32],
+        vec![1; 17_000],
+        [0; 24],
+        exp,
+        Some(10),
+    )
+    .unwrap();
     assert_eq!(h.put(&big, NOW), Err(MailboxError::TooLarge));
     for i in 0..2u8 {
         h.put(
-            &create_envelope_frame(&owner.id(), &[0; 32], vec![i; 100], exp, Some(10)).unwrap(),
+            &create_envelope_frame(&owner.id(), &[0; 32], vec![i; 100], [0; 24], exp, Some(10))
+                .unwrap(),
             NOW,
         )
         .unwrap();
     }
-    let third = create_envelope_frame(&owner.id(), &[0; 32], vec![3; 100], exp, Some(10)).unwrap();
+    let third =
+        create_envelope_frame(&owner.id(), &[0; 32], vec![3; 100], [0; 24], exp, Some(10)).unwrap();
     assert_eq!(h.put(&third, NOW), Err(MailboxError::RateLimited));
 }
 
@@ -362,6 +381,7 @@ fn a_restart_loses_nothing() {
     let add = pb::mailbox_auth::Action::Tokens(pb::MailboxTokens {
         add: vec![hash.to_vec()],
         remove: vec![],
+        ..Default::default()
     });
     h.auth(&auth(add), NOW).unwrap();
     let kept = frame(&owner, &token, 100, 24);
@@ -409,4 +429,48 @@ fn a_restart_loses_nothing() {
     let b = BlobHolder::open(&blobs, BlobHolderConfig::new(1 << 24)).unwrap();
     assert!(!b.is_complete(&id));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A watch tells only what is new, only to the right token, and nothing about ringing.
+#[test]
+fn watch_shows_new_hints() {
+    let (mut h, owner, token) = setup(1 << 20);
+    let exp = round_up_to_hour(NOW) + 24;
+    let key = hint_key(owner.secret());
+    let loud = create_hint(Some(&key)).unwrap();
+    let quiet = create_hint(None).unwrap();
+    assert!(hint_rings(&key, &loud) && !hint_rings(&key, &quiet));
+    assert!(!hint_rings(&[7; 32], &loud) && !hint_rings(&key, &loud[..20]));
+    for hint in [loud, quiet] {
+        let f = create_envelope_frame(&owner.id(), &token, vec![1; 100], hint, exp, None).unwrap();
+        h.put(&f, NOW).unwrap();
+    }
+    assert_eq!(h.take_arrivals(), vec![owner.id(); 2]);
+    let mut watch = pb::MailboxWatch {
+        mailbox_id: owner.id().to_vec(),
+        token: owner.watch_token().to_vec(),
+        seen: vec![],
+    };
+    // Not registered yet.
+    assert!(matches!(
+        h.watch(&watch, NOW),
+        Err(MailboxError::Unauthorised)
+    ));
+    let action = pb::mailbox_auth::Action::Tokens(pb::MailboxTokens {
+        watch: watch_hash(&owner.watch_token()).to_vec(),
+        ..Default::default()
+    });
+    h.auth(&owner.auth_request(HOLDER, action, NOW).unwrap(), NOW)
+        .unwrap();
+    assert_eq!(h.watch(&watch, NOW).unwrap().len(), 2);
+    watch.seen = vec![quiet.to_vec()];
+    assert_eq!(h.watch(&watch, NOW).unwrap(), vec![loud.to_vec()]);
+    watch.seen.push(loud.to_vec());
+    assert!(h.watch(&watch, NOW).unwrap().is_empty());
+    // A send token is no watch token.
+    watch.token = token.to_vec();
+    assert!(matches!(
+        h.watch(&watch, NOW),
+        Err(MailboxError::Unauthorised)
+    ));
 }

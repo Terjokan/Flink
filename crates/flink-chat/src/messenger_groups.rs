@@ -315,6 +315,7 @@ impl<S: Store> Messenger<S> {
                     &r.token,
                     &r.record.peer_id,
                     sealed,
+                    false,
                     now,
                 )?);
             }
@@ -384,6 +385,59 @@ impl<S: Store> Messenger<S> {
                 mailbox_secret: gd.mailbox_secret.clone(),
                 contact: contact.is_some() || own.is_some(),
             });
+        }
+        Ok(out)
+    }
+
+    /// What a chat is called: the name of the contact, or the title of the group.
+    pub async fn chat_name(&self, id: &[u8; 32]) -> Result<Option<String>, ChatError> {
+        if let Some(c) = self.load_contact(id).await? {
+            return Ok(Some(crate::sanitize_display_name(&c.display_name)));
+        }
+        let Some(rec) = self.load_group(id).await? else {
+            return Ok(None);
+        };
+        Ok(Some(crate::sanitize_display_name(
+            &parse_state(&rec)?.title,
+        )))
+    }
+
+    /// Whether `id` and this account are both in the group now.
+    pub(crate) async fn are_members(
+        &self,
+        gid: &[u8; 32],
+        id: &[u8; 32],
+    ) -> Result<bool, ChatError> {
+        let Some(rec) = self.load_group(gid).await? else {
+            return Ok(false);
+        };
+        let state = parse_state(&rec)?;
+        Ok(member(&state, id).is_some() && member(&state, &self.account_id()).is_some())
+    }
+
+    /// Sends content to one member of a group, who need not be a contact.
+    pub(crate) async fn send_to_member(
+        &mut self,
+        gid: &[u8; 32],
+        to: &[u8; 32],
+        content: &pb::ChatContent,
+        now: u64,
+    ) -> Result<Vec<OutgoingEnvelope>, ChatError> {
+        let rec = self
+            .load_group(gid)
+            .await?
+            .ok_or(ChatError::UnknownContact)?;
+        let mut out = Vec::new();
+        for r in self.recipients_of(&parse_state(&rec)?, to).await? {
+            let sealed = self.seal_for(&r.record, content, !r.contact, now).await?;
+            out.push(Self::envelope(
+                &r.mailbox_secret,
+                &r.token,
+                &r.record.peer_id,
+                sealed,
+                false,
+                now,
+            )?);
         }
         Ok(out)
     }
@@ -520,6 +574,7 @@ impl<S: Store> Messenger<S> {
                 &r.token,
                 &r.record.peer_id,
                 sealed,
+                false,
                 now,
             )?);
             rec.sender_key_sent_to.push(r.record.address_name.clone());
@@ -553,6 +608,7 @@ impl<S: Store> Messenger<S> {
                 &r.token,
                 &r.record.peer_id,
                 sealed,
+                true,
                 now,
             )?);
         }

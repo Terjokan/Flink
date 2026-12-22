@@ -3,7 +3,32 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// Something to tell the person. Without a name when the account has a password: then a
+/// notification says no more than that something came.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub kind: NoticeKind,
+    /// The person or group.
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeKind {
+    Message,
+    Request,
+    Call,
+}
+
 pub trait Device: Send {
+    /// Shows a notification.
+    fn notify(&self, _: &Notice) {}
+    /// Tells the system about the choices of the person that concern it.
+    fn apply(&self, _: &Choices) {}
+    /// A phone: in the background everything stands still, and the system looks for messages.
+    fn is_phone(&self) -> bool {
+        false
+    }
+
     /// The one file this app consists of, if there is one.
     fn installed(&self) -> Option<PathBuf>;
     /// Opens a checked web address in the system browser.
@@ -14,6 +39,15 @@ pub trait Device: Send {
     fn install(&self, _update: &Path) -> Option<bool> {
         None
     }
+}
+
+/// Settings the system has to know.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choices {
+    pub notify: bool,
+    /// See the setting `background`.
+    pub background: String,
+    pub block_capture: bool,
 }
 
 /// The target is passed as one argument, never through a shell.

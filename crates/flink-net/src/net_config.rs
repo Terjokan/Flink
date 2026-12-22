@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use libp2p::Multiaddr;
 use libp2p::identity::Keypair;
 
@@ -19,10 +21,19 @@ pub struct NetConfig {
     /// Requests per peer: burst size and refill per second.
     pub rate_burst: u32,
     pub rate_per_sec: u32,
+    /// How long an answer may take. Holders and watchers need more: a watch is answered only
+    /// when something arrives.
+    pub request_timeout: Duration,
+    /// Sends as little as possible on its own: servers (their pings would wake phones) and
+    /// phones that only wait for a message.
+    pub quiet: bool,
 }
 
 impl NetConfig {
     pub const DEFAULT_POW_BITS: u32 = 16;
+
+    /// Longer than a holder lets a watcher wait.
+    pub const PATIENT: Duration = Duration::from_secs(300);
 
     pub fn new(keypair: Keypair, listen: Vec<Multiaddr>) -> Self {
         Self {
@@ -36,6 +47,8 @@ impl NetConfig {
             max_connections: 512,
             rate_burst: 50,
             rate_per_sec: 20,
+            request_timeout: Duration::from_secs(20),
+            quiet: false,
         }
     }
 }

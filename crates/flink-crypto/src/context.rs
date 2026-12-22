@@ -13,6 +13,9 @@ pub enum Context {
     DeviceRevocation,
     MailboxAuth,
     MailboxId,
+    MailboxWatch,
+    HintKey,
+    Hint,
     SendTokenHash,
     NameClaim,
     GroupState,
@@ -62,7 +65,7 @@ pub enum Context {
 
 impl Context {
     /// Every context, for the uniqueness test.
-    pub const ALL: [Context; 56] = [
+    pub const ALL: [Context; 59] = [
         Self::AccountEd25519Seed,
         Self::AccountMlDsaSeed,
         Self::DeviceEd25519Seed,
@@ -74,6 +77,9 @@ impl Context {
         Self::DeviceRevocation,
         Self::MailboxAuth,
         Self::MailboxId,
+        Self::MailboxWatch,
+        Self::HintKey,
+        Self::Hint,
         Self::SendTokenHash,
         Self::NameClaim,
         Self::GroupState,
@@ -136,6 +142,9 @@ impl Context {
             Self::DeviceRevocation => "flink/v1/device-revocation",
             Self::MailboxAuth => "flink/v1/mailbox-auth",
             Self::MailboxId => "flink/v1/mailbox-id",
+            Self::MailboxWatch => "flink/v1/mailbox-watch",
+            Self::HintKey => "flink/v1/hint-key",
+            Self::Hint => "flink/v1/hint",
             Self::SendTokenHash => "flink/v1/send-token-hash",
             Self::NameClaim => "flink/v1/name-claim",
             Self::GroupState => "flink/v1/group-state",

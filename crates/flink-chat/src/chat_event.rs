@@ -16,7 +16,9 @@ pub enum ChatEvent {
         sent_at: u64,
         text: String,
     },
+    /// `account_id` confirmed messages in the chat `chat_id` (a contact or a group).
     Delivered {
+        chat_id: [u8; 32],
         account_id: [u8; 32],
         message_ids: Vec<[u8; 16]>,
     },

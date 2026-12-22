@@ -71,6 +71,10 @@ pub struct Updates {
 }
 
 impl Updates {
+    pub fn is_loading(&self) -> bool {
+        matches!(self.phase, Phase::Loading { .. })
+    }
+
     /// Loads the stored state; a newer pinned set (from a newer build) replaces an older stored
     /// set, keeping the counter.
     pub async fn load(store: &SqlStore, config: &UpdateConfig, data: &Path) -> Self {

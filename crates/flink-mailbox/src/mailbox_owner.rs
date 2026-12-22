@@ -2,6 +2,7 @@ use flink_crypto::{
     Context, CryptoError, HybridSigningKey, SecretBytes, blake3_hash, pow_solve, random_array,
     sign_object,
 };
+use flink_types::limits::HINT_LEN;
 use flink_types::{PROTOCOL_VERSION, TypeTag, encode_canonical, pad_frame, pb};
 
 use crate::send_token_hash;
@@ -98,6 +99,11 @@ impl MailboxOwner {
         })
     }
 
+    /// The token that may only watch this mailbox (D-081).
+    pub fn watch_token(&self) -> [u8; 32] {
+        blake3_hash(Context::MailboxWatch, self.auth_seed.expose_secret())
+    }
+
     /// A fresh bearer token for one contact, and the hash to upload to the holders.
     pub fn create_send_token() -> Result<([u8; 32], [u8; 32]), CryptoError> {
         let token: [u8; 32] = random_array()?;
@@ -105,11 +111,42 @@ impl MailboxOwner {
     }
 }
 
+/// The key that tells a mailbox owner which envelopes ring. Whoever may write there knows the
+/// mailbox secret and so this key; holders know neither.
+pub fn hint_key(mailbox_secret: &SecretBytes<32>) -> [u8; 32] {
+    blake3_hash(Context::HintKey, mailbox_secret.expose_secret())
+}
+
+fn hint_mac(key: &[u8; 32], nonce: &[u8]) -> [u8; 32] {
+    blake3_hash(Context::Hint, &[key.as_slice(), nonce].concat())
+}
+
+/// A hint for an envelope: `None` is noise, so nobody but the owner can tell the two apart.
+pub fn create_hint(ring: Option<&[u8; 32]>) -> Result<[u8; HINT_LEN], CryptoError> {
+    let mut hint: [u8; HINT_LEN] = random_array()?;
+    if let Some(key) = ring {
+        let (nonce, mac) = hint.split_at_mut(8);
+        for (to, from) in mac.iter_mut().zip(hint_mac(key, nonce)) {
+            *to = from;
+        }
+    }
+    Ok(hint)
+}
+
+/// Whether the sender wanted the person to be notified.
+pub fn hint_rings(key: &[u8; 32], hint: &[u8]) -> bool {
+    hint.len() == HINT_LEN
+        && hint
+            .split_at_checked(8)
+            .is_some_and(|(nonce, mac)| hint_mac(key, nonce).starts_with(mac))
+}
+
 /// Builds a padded envelope frame for a mailbox. `pow_nonce` only for contact requests.
 pub fn create_envelope_frame(
     mailbox_id: &[u8; 32],
     send_token: &[u8; 32],
     sealed: Vec<u8>,
+    hint: [u8; HINT_LEN],
     expires_hour: u64,
     pow_bits: Option<u32>,
 ) -> Option<Vec<u8>> {
@@ -131,6 +168,7 @@ pub fn create_envelope_frame(
         send_token: send_token.to_vec(),
         sealed,
         pow_nonce,
+        hint: hint.to_vec(),
     };
     pad_frame(&encode_canonical(&env)).ok()
 }

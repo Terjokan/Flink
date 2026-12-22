@@ -16,13 +16,13 @@ const MAX_OUTBOX: usize = 5000;
 pub type MessageRef = ([u8; 32], [u8; 16]);
 
 impl<S: Store> Messenger<S> {
-    /// Keeps an envelope for a later try.
+    /// Keeps an envelope for a later try. Returns its key.
     pub async fn queue_envelope(
         &self,
         e: &OutgoingEnvelope,
         message: Option<&MessageRef>,
         now: u64,
-    ) -> Result<(), ChatError> {
+    ) -> Result<Vec<u8>, ChatError> {
         if self
             .store()
             .list(Table::Outbox, b"", MAX_OUTBOX)
@@ -46,7 +46,7 @@ impl<S: Store> Messenger<S> {
         self.store()
             .put(Table::Outbox, &key, &encode_canonical(&record))
             .await?;
-        Ok(())
+        Ok(key)
     }
 
     /// Everything that waits, oldest first, with the key for [`Self::remove_from_outbox`].

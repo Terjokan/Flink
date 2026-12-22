@@ -72,6 +72,7 @@ impl Net {
                 pb::mailbox_auth::Action::Tokens(pb::MailboxTokens {
                     add,
                     remove: vec![],
+                    ..Default::default()
                 }),
                 NOW,
             )
@@ -223,6 +224,25 @@ fn removed_member_cannot_read_new_messages() {
         net.sessions(m);
         net.sync_tokens(m);
     }
+    // Carol confirms a message to Bob, who is no contact of hers.
+    let (id, out) = block_on(bob.send_group_text(&gid, "hello", NOW)).unwrap();
+    net.deliver(out);
+    for m in [&mut alice, &mut carol] {
+        assert_eq!(group_texts(&net.receive(m).0), vec!["hello".to_string()]);
+    }
+    let out = block_on(carol.create_receipts(&bob.account_id(), Some(&gid), &[id], NOW)).unwrap();
+    assert!(!out.is_empty());
+    net.deliver(out);
+    let (events, errors) = net.receive(&mut bob);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(
+        events,
+        vec![ChatEvent::Delivered {
+            chat_id: gid,
+            account_id: carol.account_id(),
+            message_ids: vec![id],
+        }]
+    );
     // Everyone writes; everyone else reads.
     for (who, text) in [(0usize, "from alice"), (1, "from bob"), (2, "from carol")] {
         let sender = [&mut alice, &mut bob, &mut carol]
