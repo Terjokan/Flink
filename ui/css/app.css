@@ -198,6 +198,11 @@ details[open] > * + * { margin-top: 0.8rem; }
 .text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .message.sending .text { opacity: 0.6; }
 .message.failed .text { color: var(--bad); }
+/* Setting "hide messages": texts and pictures show only where the person points or taps. */
+.cover .message:not(:hover, :focus-within, .shown) :is(.text, .file img) { background: var(--field); border-radius: 6px; color: transparent; pointer-events: none; }
+.cover .message:not(:hover, :focus-within, .shown) .text { width: fit-content; }
+.cover .message:not(:hover, :focus-within, .shown) .text * { visibility: hidden; }
+.cover .message:not(:hover, :focus-within, .shown) .file img { filter: brightness(0); }
 .delivered { color: var(--muted); font-size: 0.74rem; }
 .link { padding: 0; color: var(--accent-text); text-decoration: underline; text-align: start; overflow-wrap: anywhere; }
 .file { display: flex; flex-direction: column; gap: 0.7rem; width: fit-content; min-width: min(20rem, 100%); max-width: 100%; margin: 0.25rem 0; padding: 0.75rem; border-radius: 10px; background: var(--raised); border: 1px solid var(--line); }

@@ -344,7 +344,7 @@
   "settings.notify": "Benachrichtigungen",
   "settings.privacy": "Privatsphäre",
   "settings.recovery": "Wiederherstellungscode",
-  "settings.recovery_hint": "Schreib diesen Code auf. Damit bekommst du dein Konto zurück, wenn du diesen Computer verlierst. Wer ihn hat, kann sich als du ausgeben: Halte ihn geheim.",
+  "settings.recovery_hint": "Schreib diesen Code auf. Damit bekommst du dein Konto zurück, wenn du dieses Gerät verlierst. Wer ihn hat, kann sich als du ausgeben: Halte ihn geheim.",
   "settings.retention": "Nachrichten auf diesem Gerät behalten",
   "settings.retention_hint": "Ältere Nachrichten werden von diesem Gerät gelöscht.",
   "settings.saved": "Gespeichert.",

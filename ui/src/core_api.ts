@@ -232,6 +232,8 @@ export interface Commands {
   open_file: [{ chat: Hex; message: Hex }, {}];
   open_link: [{ url: string }, {}];
   events: [{}, UiEvent[]];
+  // Whether the person looks at the app.
+  visible: [{ on: boolean }, Record<string, never>];
   call_start: [{ id: Hex; relayOnly: boolean }, CallKey];
   call_offer: [{ callId: Hex; peer: Hex; sdp: string }, {}];
   call_answer: [{ callId: Hex; peer: Hex; sdp: string }, CallKey];

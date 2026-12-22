@@ -1,4 +1,16 @@
 <resources>
     <string name="app_name">"Flink"</string>
     <string name="main_activity_title">"Flink"</string>
+    <string name="new_message">New message</string>
+    <string name="new_message_from">New message: %1$s</string>
+    <string name="new_request">New friend request</string>
+    <string name="new_request_from">Friend request: %1$s</string>
+    <string name="missed_call">Missed call</string>
+    <string name="missed_call_from">Missed call: %1$s</string>
+    <string name="open_to_see">Open Flink to see more.</string>
+    <string name="channel_messages">Messages</string>
+    <string name="channel_connected">Connection in the background</string>
+    <string name="connected">Flink is connected</string>
+    <string name="connected_text">So that messages reach you at once.</string>
+    <string name="special_use">Keeps a connection to servers chosen by the person to learn that a message arrived, without a push service.</string>
 </resources>

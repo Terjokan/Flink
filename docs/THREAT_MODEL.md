@@ -113,6 +113,12 @@ a recipient who copies or screenshots content, and physical attacks on running d
   files saved in Downloads stay, SSDs may keep old blocks (useless without the key), and friends
   still have their side of the chat.
 
+- Notifications (D-081) never contain text, and no name if there is a password. For them a file
+  lies next to the locked database: server addresses, mailbox ids, tokens that can only watch,
+  and the key that tells whether an envelope rings. A thief can learn from it which servers are used and when
+  messages arrive, not from whom or what. Turning notifications off deletes it.
+- Screenshots and recordings are blocked on Android and Windows (D-082), not on Linux.
+
 ### Reading the memory of the running app
 - Messages are sealed a second time in the store; only the open chat is decrypted (D-067). Freed
   memory is overwritten. On Linux other programs of the same user cannot dump the process.
@@ -125,6 +131,9 @@ a recipient who copies or screenshots content, and physical attacks on running d
 Visible to the network and not hidden by Flink v1:
 - Relays and holders see when a mailbox is written to and fetched, and the size bucket
   (256 B, 1 KiB, 4 KiB, 16 KiB, 64 KiB). Timestamps they see are rounded to the hour.
+- While Flink watches for messages in the background, holders see that an address is connected
+  for as long as it is. The network key is new at each start and does not name the account, but the
+  mailbox id is the same.
 - Peers on direct connections see each other's IP address; "hide my IP" for calls needs TURN,
   which is not available yet (OQ-035), so it refuses to start a call.
 - Invite links can name servers (D-060). Accepting such an invite tells those servers the IP

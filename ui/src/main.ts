@@ -97,6 +97,12 @@ async function start(): Promise<void> {
     setTimeout(() => void poll(), screen.fastPoll ? FAST_POLL_MS : POLL_MS);
   };
   void poll();
+  // In the background the core notifies, and on a phone it goes to sleep.
+  const visible = (): void => {
+    if (status.platform !== "web") void core.call("visible", { on: !document.hidden }).catch(() => undefined);
+  };
+  document.addEventListener("visibilitychange", visible);
+  visible();
   // Messages that came while the window was in the background count as read once it is seen.
   window.addEventListener("focus", () => {
     if (screen.shell) app.refresh();

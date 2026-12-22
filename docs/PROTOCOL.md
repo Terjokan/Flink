@@ -136,7 +136,7 @@ Defined in `crates/flink-net`.
 
 ```
 Envelope { protocol_version=1, mailbox_id=2 (32), expires_hour=3, send_token=4 (32),
-           sealed=5, pow_nonce=6 (<=16, contact-request mailboxes only) }
+           sealed=5, pow_nonce=6 (<=16, contact-request mailboxes only), hint=7 (24) }
 ```
 
 - `expires_hour` is hours since the Unix epoch, rounded up; senders use now + 14 days.
@@ -167,7 +167,7 @@ The decrypted libsignal plaintext is `ChatContent { message_id (16), sent_at, bo
 | 6 | sender key distribution (<= 4 096 bytes) | contact, own device, group peer; needs `group_id` |
 | 7 | `CallSignal` | accepted contact, 1:1 only |
 | 8 | `MailboxUpdate` | contact |
-| 9 | `Receipt` | contact (no code sends receipts yet) |
+| 9 | `Receipt` | contact or group peer, for a message this device sent (D-080) |
 | 10 | `ContactAccept` | stranger, only through the contact-request mailbox |
 | 12 | `DeviceListUpdate` | accepted contact or own device |
 | 13 | `SentTranscript` | own device |
@@ -178,7 +178,7 @@ the app as `ChatEvent::Other`; anything else from others is refused.
 
 ## 7. Domain-separation contexts
 
-`flink-crypto/src/context.rs` defines 56 strings, each for one purpose (D-058). A unit test checks that all are unique,
+`flink-crypto/src/context.rs` defines 59 strings, each for one purpose (D-058). A unit test checks that all are unique,
 start with `flink/v1/` and are at most 64 bytes. BLAKE3 hashes use derive-key mode with the context.
 
 | Context | Used for |
@@ -210,6 +210,8 @@ start with `flink/v1/` and are at most 64 bytes. BLAKE3 hashes use derive-key mo
 | `flink/v1/mailbox-id` | mailbox id = BLAKE3(mailbox secret) |
 | `flink/v1/send-token-hash` | token hashes stored at holders |
 | `flink/v1/envelope-id` | envelope id |
+| `flink/v1/mailbox-watch` | token that may only watch a mailbox (D-081) |
+| `flink/v1/hint-key`, `flink/v1/hint` | whether an envelope rings, for the recipient only (D-080) |
 | `flink/v1/storage-proof` | storage probe answer |
 | `flink/v1/contact-send-token` | HKDF: per-contact send token (D-040) |
 | `flink/v1/group-send-token` | HKDF: per-device group token (D-042) |
@@ -327,6 +329,13 @@ Mailbox status codes (`MailboxError::status`): 0 ok, 1 malformed, 2 unknown mail
 `challenge || frame`, plus availability level 0..3; the `mailbox.proto` comment says "keyed with
 the challenge", which is not what the code does) are answered by holders; the real client
 does not send probes yet (OQ-013).
+
+**Watch** (D-081): `MailboxWatch { mailbox_id, token, seen }` waits for new envelopes. The holder
+compares the hash of the token with the one the owner registered, answers at once with the hints
+(at most `MAX_HINTS`) of waiting envelopes that are not in `seen`, otherwise when one arrives or
+with an empty list after 240 s. The token permits no fetching and no deleting. A hint is 8 random
+bytes and a 16-byte MAC over them under the hint key if the message should ring, else 24 random
+bytes; the key comes from the mailbox secret, which contacts and the owner have but holders do not.
 
 ## 12. Flow: groups
 

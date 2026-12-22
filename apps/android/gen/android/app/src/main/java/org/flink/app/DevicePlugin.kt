@@ -1,11 +1,15 @@
 package org.flink.app
 
+import android.Manifest
 import android.app.Activity
 import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import android.util.Log
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import app.tauri.annotation.Command
@@ -22,6 +26,19 @@ class Target {
   lateinit var target: String
 }
 
+@InvokeArg
+class Note {
+  lateinit var kind: String
+  var name: String? = null
+}
+
+@InvokeArg
+class Wanted {
+  var notify: Boolean = false
+  lateinit var background: String
+  var blockCapture: Boolean = true
+}
+
 /** What only Android can do. Called by the Rust core; the web view has no permission for it. */
 @TauriPlugin
 class DevicePlugin(private val activity: Activity) : Plugin(activity) {
@@ -29,6 +46,48 @@ class DevicePlugin(private val activity: Activity) : Plugin(activity) {
   @Command
   fun program(invoke: Invoke) {
     invoke.resolve(JSObject().put("path", activity.applicationInfo.sourceDir))
+  }
+
+  @Command
+  fun notify(invoke: Invoke) {
+    val note = invoke.parseArgs(Note::class.java)
+    // The service that is always connected rings by itself.
+    val rings = Choices.of(activity).getString(Choices.MODE, Ring.OFF) == Ring.ALWAYS
+    if (!rings || note.kind == "call") Ring.show(activity, note.kind, note.name)
+    invoke.resolve()
+  }
+
+  /** The settings that concern Android. */
+  @Command
+  fun apply(invoke: Invoke) {
+    val wanted = invoke.parseArgs(Wanted::class.java)
+    val mode = if (wanted.notify) wanted.background else Ring.OFF
+    val before = Choices.of(activity).getString(Choices.MODE, Ring.OFF)
+    Choices.of(activity).edit()
+      .putString(Choices.MODE, mode)
+      .putBoolean(Choices.BLOCK_CAPTURE, wanted.blockCapture)
+      .apply()
+    activity.runOnUiThread {
+      (activity as? MainActivity)?.blockCapture(wanted.blockCapture)
+      if (wanted.notify && !Ring.mayNotify(activity) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 0)
+      }
+      Ring.plan(activity, mode)
+      if (mode == Ring.ALWAYS && before != mode) stayAwake()
+    }
+    invoke.resolve()
+  }
+
+  /** A sleeping phone cuts the connection unless the person allows an exception. */
+  private fun stayAwake() {
+    val power = activity.getSystemService(PowerManager::class.java)
+    if (power.isIgnoringBatteryOptimizations(activity.packageName)) return
+    try {
+      val ask = Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS
+      activity.startActivity(Intent(ask, Uri.parse("package:" + activity.packageName)))
+    } catch (e: Exception) {
+      Log.w("Flink", "no question about the battery", e)
+    }
   }
 
   @Command

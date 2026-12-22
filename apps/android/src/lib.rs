@@ -2,7 +2,7 @@
 //! webview gets the same single command; what only Android can do is in `DevicePlugin.kt`.
 use std::path::{Path, PathBuf};
 
-use flink_desktop::{Desktop, Device};
+use flink_desktop::{Choices, Desktop, Device, Notice, NoticeKind};
 use serde_json::{Value, json};
 use tauri::Manager;
 
@@ -46,6 +46,28 @@ impl Phone {
 }
 
 impl Device for Phone {
+    fn is_phone(&self) -> bool {
+        true
+    }
+
+    fn notify(&self, n: &Notice) {
+        let kind = match n.kind {
+            NoticeKind::Message => "message",
+            NoticeKind::Request => "request",
+            NoticeKind::Call => "call",
+        };
+        self.ask("notify", json!({ "kind": kind, "name": n.name }));
+    }
+
+    fn apply(&self, c: &Choices) {
+        let wanted = json!({
+            "notify": c.notify,
+            "background": c.background,
+            "blockCapture": c.block_capture,
+        });
+        self.ask("apply", wanted);
+    }
+
     /// The installed APK. Android keeps it unchanged, so it can be passed on to others.
     fn installed(&self) -> Option<PathBuf> {
         let answer = self.ask("program", json!({}))?;
@@ -91,6 +113,8 @@ fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "android")]
+    flink_ring::link();
     let result = tauri::Builder::default()
         .plugin(plugin())
         .invoke_handler(tauri::generate_handler![core_call])

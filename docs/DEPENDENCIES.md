@@ -58,6 +58,8 @@ crate owners with the project's maintainers. Versions are pinned exactly in `Car
 | rustix | =1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/rustix | sunfishcode, bytecodealliance | - | 2026-12-22 | safe wrapper for `prctl`: the app cannot be dumped on Linux (D-067); was in the tree already |
 | keyring-core | =1.1.0 | MIT OR Apache-2.0 | https://github.com/open-source-cooperative/keyring-core.git | brotskydotcom | 2026-11-20 | 2026-12-22 | Android only: the interface of the keystore entry (same authors as `keyring`) |
 | android-native-keyring-store | =2.0.0 | MIT OR Apache-2.0 | https://github.com/open-source-cooperative/android-native-keyring-store.git | brotskydotcom, Andrepuel | 2026-11-30 | 2026-12-22 | Android only: secrets encrypted with a key in the Android keystore (D-078) |
+| jni | 0.21.1 | MIT OR Apache-2.0 | https://github.com/jni-rs/jni-rs | rib | 2023-03-15 | 2026-12-22 | the Android background service calls Rust (`apps/android/ring`); same version as Tauri |
+| ndk-context | 0.1.1 | MIT OR Apache-2.0 | https://github.com/rust-windowing/android-ndk-rs | francesca64 | 2022-04-19 | 2026-12-22 | gives libp2p's name lookup the Android context in that service |
 
 ### Native desktop app (`apps/native`, own `Cargo.lock`)
 
@@ -73,6 +75,10 @@ day old when it was added. This is the largest open supply-chain risk of the pro
 | jiff | =1.1.1 | Unlicense OR MIT | https://github.com/BurntSushi/jiff | BurntSushi | 2026-12-09 | 2026-12-22 | local date and time of messages (`chrono` is unmaintained, RUSTSEC-2026-0543) |
 | image | =0.25.10 | MIT OR Apache-2.0 | https://github.com/image-rs/image | theotherphil, fintelia, 197g, github:image-rs:publish | 2026-03-10 | 2026-12-22 | the window icon on X11 |
 | embed-resource | =3.0.12 | MIT | https://github.com/nabijaczleweli/rust-embed-resource | nabijaczleweli | 2026-10-06 | 2026-12-22 | puts the icon into the Windows program (build time) |
+| ksni | 0.3.9 | Unlicense | https://github.com/iovxw/ksni | iovxw | 2026-12-11 | 2026-12-22 | the symbol next to the clock on Linux, over D-Bus without GTK (D-081) |
+| tray-icon | 0.28.0 | MIT OR Apache-2.0 | https://github.com/tauri-apps/tray-icon | tauri-bot (tauri-apps) | 2026-12-03 | 2026-12-22 | the same on Windows only |
+| raw-window-handle | 0.6.2 | MIT OR Apache-2.0 OR Zlib | https://github.com/rust-windowing/raw-window-handle | Lokathor | 2024-05-17 | 2026-12-22 | names the window for `apps/native/capture` (Windows, D-082) |
+| windows-sys | 0.61.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | kennykerr | 2025-10-06 | 2026-12-22 | the one call that blocks recordings (Windows, D-082) |
 
 ## npm (development only)
 

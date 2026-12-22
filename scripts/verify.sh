@@ -54,6 +54,7 @@ step_geiger() {
     grep -q 'Symbols:' target/reports/geiger.txt || { echo "geiger produced no report"; cat target/reports/geiger.txt | tail -20; return 1; }
     echo "geiger report written to target/reports/geiger.txt"
     # Own crates must show zero unsafe; the compiler enforces it with forbid(unsafe_code).
+    # Two tiny crates are left out on purpose, apps/native/capture and apps/android/ring (D-082).
     # Matches unsafe blocks, functions, impls and traits; comments and doc text are skipped.
     # Only existing directories: a grep error (exit 2) must not count as "no match".
     local dirs=()

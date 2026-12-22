@@ -9,12 +9,13 @@ import { h, icon } from "../dom.js";
 import { detectLang, setLang, t, type Lang } from "../i18n.js";
 import { friendsScreen } from "./friends.js";
 
-export type SettingsSection = "account" | "appearance" | "connection" | "privacy" | "lock" | "updates";
+export type SettingsSection = "account" | "appearance" | "connection" | "privacy" | "notify" | "lock" | "updates";
 const SECTIONS: [SettingsSection, string][] = [
   ["account", "user"],
   ["appearance", "palette"],
   ["connection", "server"],
   ["privacy", "shield"],
+  ["notify", "bell"],
   ["lock", "lock"],
   ["updates", "info"],
 ];
@@ -23,6 +24,7 @@ const THEMES = ["dark", "light", "system"];
 export function applyLook(s: Settings): void {
   const root = document.documentElement;
   root.classList.toggle("big-text", s["big_text"] === "1");
+  root.classList.toggle("cover", s["hide_messages"] === "1");
   for (const theme of THEMES) root.classList.toggle(`theme-${theme}`, (s["theme"] ?? "dark") === theme);
 }
 
@@ -143,6 +145,8 @@ export function settingsScreen(section: SettingsSection): Screen {
             blockedList(app),
           ),
           check("previews", "previews", t("privacy.previews"), t("privacy.previews_hint")),
+          check("cover", "hide_messages", t("privacy.hide"), t("privacy.hide_hint")),
+          app.status.platform === "android" ? check("capture", "block_capture", t("privacy.capture"), t("privacy.capture_hint")) : null,
           field(
             "keep",
             t("settings.retention"),
@@ -150,6 +154,10 @@ export function settingsScreen(section: SettingsSection): Screen {
             t("settings.retention_hint"),
           ),
           check("hide", "hide_my_ip", t("settings.hide_my_ip"), t("settings.hide_my_ip_hint")),
+        ],
+        notify: async () => [
+          check("notify", "notify", t("notify.on"), t("notify.on_hint")),
+          field("background", t("notify.phone"), select("background", ["0", "1", "2"].map((n): [string, string] => [n, t(`notify.phone_${n}`)]), s["background"] ?? "1"), t("notify.phone_hint")),
         ],
         lock: async () => [
           app.status.platform === "web" ? h("p", { attrs: { class: "callout" } }, t("lock.web")) : null,
@@ -174,7 +182,8 @@ export function settingsScreen(section: SettingsSection): Screen {
         "nav",
         { attrs: { class: "settings-nav", "aria-label": t("settings.title") } },
         h("p", { attrs: { class: "nav-title" } }, t("settings.title")),
-        ...SECTIONS.map(([id, iconName]) => {
+        // Only the phone app and the native desktop app can notify.
+        ...SECTIONS.filter(([id]) => id !== "notify" || app.status.platform === "android").map(([id, iconName]) => {
           const attrs: Record<string, string | boolean> = { type: "button", class: "row slim" };
           if (id === section) attrs["aria-current"] = "page";
           return h("button", { attrs, on: { click: () => app.show(settingsScreen(id)) } }, icon(iconName), h("span", { attrs: { class: "row-text" } }, t(`settings.${id}`)));

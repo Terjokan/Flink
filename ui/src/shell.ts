@@ -30,8 +30,8 @@ function preview(app: App, e: Entry): string {
   if (e.waiting) return t("list.waiting");
   const last = e.summary?.last;
   if (!last) return e.group ? t("list.group_empty") : t("list.empty");
-  if (last.hidden) {
-    // Previews are off: the text stays encrypted until the chat is opened.
+  if (last.hidden || document.documentElement.classList.contains("cover")) {
+    // Previews are off (then the text stays encrypted until the chat is opened) or messages are covered.
     if ((e.summary?.unread ?? 0) > 0) return t("list.new");
     const date = new Date(last.sentAt * 1000);
     const today = date.toDateString() === new Date().toDateString();

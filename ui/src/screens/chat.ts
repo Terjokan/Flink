@@ -169,6 +169,14 @@ export function chatScreen(id: string, name: string, group: boolean): Screen {
   // File blocks keep their state (downloaded, picture shown) between updates.
   const files = new Map<string, HTMLElement>();
   const list = h("ol", { attrs: { class: "messages", "aria-live": "polite" } });
+  // With covered messages: the one that was tapped last.
+  let uncovered = "";
+  list.addEventListener("click", (ev) => {
+    const row = ev.target instanceof Element ? ev.target.closest<HTMLElement>(".message") : null;
+    uncovered = row?.dataset["id"] ?? "";
+    for (const el of list.querySelectorAll(".message.shown")) el.classList.remove("shown");
+    if (uncovered) row?.classList.add("shown");
+  });
   const scroller = h("div", { attrs: { class: "chat-scroll" } }, list);
   const head = h("div", { attrs: { class: "chat-head" } });
   const foot = h("div", { attrs: { class: "chat-foot" } });
@@ -238,7 +246,9 @@ export function chatScreen(id: string, name: string, group: boolean): Screen {
       }
       const bad = failed.has(m.id) || m.failed;
       const note = bad ? h("p", { attrs: { class: "problem" } }, t("chat.not_delivered")) : m.waiting ? h("p", { attrs: { class: "delivered" } }, t("chat.queued")) : m.outgoing ? h("p", { attrs: { class: "delivered" } }, arrival(app, m, group ? id : null)) : null;
-      rows.push(line(author, m.sentAt, [m.text ? messageText(app, m.text) : null, file], note, bad ? " failed" : ""));
+      const row = line(author, m.sentAt, [m.text ? messageText(app, m.text) : null, file], note, (bad ? " failed" : "") + (m.id === uncovered ? " shown" : ""));
+      row.dataset["id"] = m.id;
+      rows.push(row);
     }
     for (const d of drafts) rows.push(line(me.accountId, Math.floor(Date.now() / 1000), [messageText(app, d.text)], h("p", { attrs: { class: "delivered" } }, t("chat.sending")), " sending"));
     list.setAttribute("aria-label", t("chat.messages"));

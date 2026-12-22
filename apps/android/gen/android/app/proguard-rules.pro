@@ -22,3 +22,6 @@
 # Called by name from the Rust core.
 -keep class org.flink.app.DevicePlugin { *; }
 -keep class org.flink.app.Target { *; }
+
+# Called from Rust by name.
+-keep class org.flink.app.Ring { *; }

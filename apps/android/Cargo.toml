@@ -26,3 +26,6 @@ tauri = { version = "=2.13.1", default-features = false, features = ["wry", "com
 serde_json = { workspace = true }
 tracing = { workspace = true }
 zeroizing-alloc = { workspace = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+flink-ring = { path = "ring" }

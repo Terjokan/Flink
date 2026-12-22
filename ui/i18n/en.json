@@ -344,7 +344,7 @@
   "settings.notify": "Notifications",
   "settings.privacy": "Privacy",
   "settings.recovery": "Recovery code",
-  "settings.recovery_hint": "Write this code down. It brings your account back if you lose this computer. Whoever has it can become you, so keep it secret.",
+  "settings.recovery_hint": "Write this code down. It brings your account back if you lose this device. Whoever has it can become you, so keep it secret.",
   "settings.retention": "Keep messages on this device",
   "settings.retention_hint": "Older messages are deleted from this device.",
   "settings.saved": "Saved.",

@@ -59,7 +59,22 @@ all options, including how to remove the server.
 - **App lock**: a password at the start, locking by hand or after some minutes, and an
   **emergency code** that deletes the account from this computer and opens an empty one instead.
 - **Privacy**: switch off friend requests, make old invite links useless, unblock people, show or
-  hide messages in the chat list. Only the chat you open is decrypted.
+  hide messages in the chat list. Only the chat you open is decrypted. Screenshots and recordings
+  are blocked on Android and Windows (can be switched off). Messages can stay covered until you
+  point at them or tap them (off unless you want it).
+
+### Notifications
+
+A notification says who wrote, never what. If your account has a password, it only says that a
+message came. No push service of Google or Apple is involved.
+
+- **Computer**: Flink goes on next to the clock when you close the window, and locks itself if
+  there is a password. It can start with the computer.
+- **Android**: you choose between looking about every 15 minutes (saves battery), staying connected
+  (at once, more battery, with a permanent notification) and nothing.
+
+Under each message you see whether it was sent or has arrived on the other device. What got lost
+on the way in a 1:1 chat is sent again by itself.
 
 ### Updates
 
@@ -92,7 +107,8 @@ each into `dist/`. Nothing has to be installed to run them:
 - The browser version trusts the site that serves it on first load.
 - Relays can see mailbox-level metadata: when a mailbox is contacted, and envelope size
   buckets (256 B, 1 KiB, 4 KiB, 16 KiB, 64 KiB).
-- A recipient can still copy or screenshot a message.
+- A recipient can still copy a message or take a photo of the screen.
+- A phone confirms "arrived" only once its owner opens the app.
 - No external security audit.
 
 ## Layout
@@ -102,7 +118,7 @@ each into `dist/`. Nothing has to be installed to run them:
 | `crates/` | Rust libraries: wire types, crypto wrappers, store, network, mailboxes, registry, chat, updates, core, UI bridge, node daemon |
 | `apps/native` | the desktop app (gpui) |
 | `apps/desktop` | what all apps share, and a Tauri window for development |
-| `apps/android` | the Android app |
+| `apps/android` | the Android app; `ring` is its background service |
 | `apps/server` | the server without a window |
 | `assets/` | drawings of the icon, built-in font |
 | `apps/web` | WASM core for the browser Worker, PWA files |

@@ -1,0 +1,13 @@
+<resources>
+    <string name="new_message">Neue Nachricht</string>
+    <string name="new_message_from">Neue Nachricht: %1$s</string>
+    <string name="new_request">Neue Freundschaftsanfrage</string>
+    <string name="new_request_from">Freundschaftsanfrage: %1$s</string>
+    <string name="missed_call">Verpasster Anruf</string>
+    <string name="missed_call_from">Verpasster Anruf: %1$s</string>
+    <string name="open_to_see">Öffne Flink, um mehr zu sehen.</string>
+    <string name="channel_messages">Nachrichten</string>
+    <string name="channel_connected">Verbindung im Hintergrund</string>
+    <string name="connected">Flink ist verbunden</string>
+    <string name="connected_text">Damit dich Nachrichten sofort erreichen.</string>
+</resources>
