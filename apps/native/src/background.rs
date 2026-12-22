@@ -167,8 +167,14 @@ fn on_closed(this: &Shared, cx: &mut App) {
     let mut b = this.borrow_mut();
     b.window = None;
     if !b.stays() {
+        let core = b.core.clone();
         drop(b);
-        return cx.quit();
+        return cx
+            .spawn(async move |cx| {
+                let _ = core.call("call_hangup".into(), json!({})).await;
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
     }
     let core = b.core.clone();
     let told = b.data.join(TOLD_FILE);
@@ -177,6 +183,8 @@ fn on_closed(this: &Shared, cx: &mut App) {
         notification("running", t("notify.running"), t("notify.running_text"), cx);
     }
     cx.spawn(async move |_| {
+        // A call ends with its window.
+        let _ = core.call("call_hangup".into(), json!({})).await;
         let _ = core.call("visible".into(), json!({ "on": false })).await;
         // Refused without a password: then Flink goes on reading.
         let _ = core.call("lock".into(), json!({})).await;

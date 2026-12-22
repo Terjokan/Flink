@@ -11,20 +11,24 @@ use crate::look::{
 use crate::setup::MIN_CODE;
 use crate::words::{t, tf};
 
-const SECTIONS: [(Section, &str, &str); 7] = [
+const SECTIONS: [(Section, &str, &str); 8] = [
     (Section::Account, "settings.account", "user"),
     (Section::Appearance, "settings.appearance", "palette"),
     (Section::Connection, "settings.connection", "server"),
     (Section::Privacy, "settings.privacy", "shield"),
     (Section::Notify, "settings.notify", "bell"),
+    (Section::Calls, "settings.calls", "phone"),
     (Section::Lock, "settings.lock", "lock"),
     (Section::Updates, "settings.updates", "info"),
 ];
 
 impl Flink {
-    fn save_setting(&mut self, key: &'static str, value: &str, window: &mut Window, cx: &mut Cx) {
+    pub fn save_setting(&mut self, key: &'static str, value: &str, window: &mut Window, cx: &mut Cx) {
         self.settings.insert(key.to_owned(), value.to_owned());
         self.apply_settings(window, cx);
+        if key.starts_with("call_") {
+            self.apply_call_settings();
+        }
         self.call(
             "set_setting",
             json!({ "key": key, "value": value }),
@@ -127,6 +131,7 @@ impl Flink {
             Section::Connection => self.connection(body, window, cx),
             Section::Privacy => self.privacy(body, cx),
             Section::Notify => self.notifications(body, cx),
+            Section::Calls => self.call_settings(body, window, cx),
             Section::Lock => self.lock_settings(body, window, cx),
             Section::Updates => {
                 let updates = self.updates(cx);
@@ -459,6 +464,74 @@ impl Flink {
                 .child(strong(t("settings.retention")))
                 .child(self.pick("retention_days", &keep, "0", cx))
                 .child(hint(l, t("settings.retention_hint"))),
+        )
+    }
+
+    fn call_settings(&mut self, body: Div, window: &mut Window, cx: &mut Cx) -> Div {
+        let l = self.look;
+        if self.devices.is_none() {
+            self.devices = Some(Default::default());
+            // Some drivers take their time.
+            let found = cx.background_executor().spawn(async {
+                [flink_calls::microphones(), flink_calls::speakers(), flink_calls::cameras()]
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let found = found.await;
+                let _ = this.update(cx, |app, cx| {
+                    app.devices = Some(found);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        let noise = ["strong", "light", "off"].map(|v| (v, t(&format!("calls.noise_{v}"))));
+        let mut body = body
+            .child(strong(t("calls.noise")))
+            .child(self.pick("call_noise", &noise, "strong", cx))
+            .child(hint(l, t("calls.noise_hint")));
+        let devices = self.devices.clone().unwrap_or_default();
+        for ((key, label, picture), names) in [
+            ("call_mic", "calls.microphone", "mic"),
+            ("call_speaker", "calls.speaker", "headphones"),
+            ("call_camera", "calls.camera", "video"),
+        ]
+        .into_iter()
+        .zip(devices)
+        {
+            let chosen = self.setting(key).to_owned();
+            let all = std::iter::once((String::new(), t("calls.system")))
+                .chain(names.into_iter().map(|n| (flink_calls::device_id(&n), n)));
+            body = body.child(
+                card(l).w_full().child(card_title(l, picture, label)).children(all.map(|(id, name)| {
+                    let on = id == chosen;
+                    row()
+                        .id(SharedString::from(format!("{key}-{id}")))
+                        .role(Role::RadioButton)
+                        .aria_label(name.clone())
+                        .tab_index(0)
+                        .focus_visible(|s| s.border_color(l.accent_text))
+                        .border_2()
+                        .border_color(transparent_black())
+                        .w_full()
+                        .gap_3()
+                        .px_2()
+                        .py_1()
+                        .rounded_lg()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(l.hover))
+                        .child(state_dot(l, on))
+                        .child(div().flex_1().min_w_0().child(name))
+                        .on_click(cx.listener(move |app, _, window, cx| app.save_setting(key, &id, window, cx)))
+                })),
+            );
+        }
+        body.child(
+            button(l, "devices-again", t("calls.refresh"), Kind::Secondary).on_click(cx.listener(
+                |app, _, _, cx| {
+                    app.devices = None;
+                    cx.notify();
+                },
+            )),
         )
     }
 

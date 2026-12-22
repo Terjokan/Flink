@@ -5,7 +5,7 @@ use flink_store::{Store, Table};
 use crate::{ChatError, Messenger};
 
 /// Keys the UI may read and write, with their default values.
-pub const UI_SETTINGS: [(&str, &str); 14] = [
+pub const UI_SETTINGS: [(&str, &str); 18] = [
     ("lang", ""),
     ("big_text", "0"),
     ("theme", "dark"),
@@ -29,6 +29,12 @@ pub const UI_SETTINGS: [(&str, &str); 14] = [
     ("block_capture", "1"),
     // Message texts show only while pointed at or tapped.
     ("hide_messages", "0"),
+    // Calls: "strong" leaves only voices, "light" takes out steady noise, or "off".
+    ("call_noise", "strong"),
+    // Chosen devices, as a short hash of their names. Empty: the one of the system.
+    ("call_mic", ""),
+    ("call_speaker", ""),
+    ("call_camera", ""),
 ];
 const MAX_SETTING_LEN: usize = 16;
 

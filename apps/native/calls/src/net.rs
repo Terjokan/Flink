@@ -234,6 +234,10 @@ async fn connection(
                 c.rtc.handle_input(Input::Timeout(Instant::now()))?;
             }
             _ = tick.tick() => {
+                if c.connected && !c.rtc.is_alive() {
+                    tell(Happening::Ended);
+                    return Ok(());
+                }
                 if !c.tick()? {
                     return Err("no connection".into());
                 }

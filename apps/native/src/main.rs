@@ -9,6 +9,7 @@ extern crate gpui_kit as gpui;
 
 mod app;
 mod background;
+mod call;
 mod chat;
 mod data;
 mod dialogs;

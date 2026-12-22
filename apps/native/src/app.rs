@@ -38,6 +38,7 @@ pub enum Section {
     Connection,
     Privacy,
     Notify,
+    Calls,
     Lock,
     Updates,
 }
@@ -135,6 +136,9 @@ pub struct Flink {
     pub uncovered: Option<String>,
     /// Whether Flink can start with the computer, and does.
     pub autostart: Option<bool>,
+    pub talk: Option<crate::call::Talk>,
+    /// Microphones, speakers and cameras, for the settings.
+    pub devices: Option<[Vec<String>; 3]>,
     notice: Option<(String, bool, Instant)>,
     last_input: Instant,
     generation: u64,
@@ -186,6 +190,8 @@ impl Flink {
             focus: cx.focus_handle(),
             uncovered: None,
             autostart: None,
+            talk: None,
+            devices: None,
             notice: None,
             last_input: Instant::now(),
             generation: 0,
@@ -215,7 +221,9 @@ impl Flink {
         .detach();
         cx.spawn_in(window, async move |this, cx| {
             loop {
-                cx.background_executor().timer(POLL).await;
+                let Ok(calling) = this.update(cx, |app, _| app.talk.is_some()) else { return };
+                let pace = if calling { crate::call::FAST } else { POLL };
+                cx.background_executor().timer(pace).await;
                 if this.update_in(cx, Self::poll).is_err() {
                     return;
                 }
@@ -584,9 +592,11 @@ impl Flink {
         if !self.status.account || self.status.locked || self.page == Page::Loading {
             return;
         }
+        self.call_tick(window, cx);
         let minutes: u64 = self.setting("auto_lock").parse().unwrap_or(0);
         if minutes > 0
             && self.status.password
+            && self.talk.is_none()
             && self.last_input.elapsed() > Duration::from_secs(minutes * 60)
         {
             return self.lock(window, cx);
@@ -612,14 +622,7 @@ impl Flink {
                             app.say(tf("update.notice", &[("v", &v)]));
                         }
                     }),
-                    "call" if text(e, "signal") == "offer" => {
-                        // This window has no camera or sound yet: say so on both sides.
-                        let who = text(e, "chat");
-                        let name = app.name_of(&who);
-                        app.say(tf("call.native", &[("name", &name)]));
-                        let req = json!({ "callId": text(e, "callId") });
-                        app.call("call_hangup", req, window, cx, |_, _, _, _| {});
-                    }
+                    "call" => app.call_event(e, window, cx),
                     _ => {}
                 }
             }
@@ -640,6 +643,7 @@ impl Flink {
     }
 
     pub fn lock(&mut self, window: &mut Window, cx: &mut Cx) {
+        self.end_call(true, window, cx);
         self.act("lock", json!({}), window, cx, |app, _, window, cx| {
             app.status.locked = true;
             app.generation += 1;
@@ -691,6 +695,8 @@ impl Flink {
         if key.key == "escape" {
             if self.dialog.is_some() {
                 self.close_dialog(window, cx);
+            } else if self.talk.as_ref().is_some_and(|c| c.large) {
+                self.enlarge(false, window, cx);
             } else if self.emoji {
                 self.emoji = false;
                 cx.notify();
@@ -727,6 +733,11 @@ impl Render for Flink {
             Page::Settings(section) => self.settings_page(section, window, cx).into_any_element(),
             Page::Friends | Page::Chat { .. } => self.shell(window, cx).into_any_element(),
         };
+        let page = match self.large_call(cx) {
+            Some(call) => call.into_any_element(),
+            None => page,
+        };
+        let ringing = self.ringing(cx);
         let dialog = self
             .dialog
             .clone()
@@ -742,6 +753,7 @@ impl Render for Flink {
             .on_mouse_move(cx.listener(|app, _, _, _| app.last_input = Instant::now()))
             .child(page)
             .children(dialog)
+            .children(ringing)
             .children(self.notice.clone().map(|(message, error, _)| {
                 row()
                     .absolute()

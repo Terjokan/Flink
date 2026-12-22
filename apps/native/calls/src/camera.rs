@@ -46,7 +46,7 @@ impl Drop for Running {
 fn open(wanted: &str) -> Option<Camera> {
     let mut list = all();
     // The chosen one first. A webcam often has a second entry that gives no pictures.
-    list.sort_by_key(|(index, name)| (name != wanted, index.as_index().unwrap_or(u32::MAX)));
+    list.sort_by_key(|(index, name)| (crate::device_id(name) != wanted, index.as_index().unwrap_or(u32::MAX)));
     for (index, _) in list {
         for format in FORMATS {
             let wish = CameraFormat::new_from(WIDTH, HEIGHT, format, RATE);

@@ -72,6 +72,8 @@ impl Cleaner {
                     adaptive_digital: Some(AdaptiveDigital {
                         // Quieter than usual: what is left between words should not hiss.
                         max_output_noise_level_dbfs: -60.0,
+                        // Starts gently instead of loud.
+                        initial_gain_db: 4.0,
                         ..Default::default()
                     }),
                     ..Default::default()

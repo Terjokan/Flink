@@ -25,13 +25,13 @@ mod video;
 
 use std::sync::{Arc, Mutex};
 
-use flink_crypto::SecretBytes;
-use flink_turn::Ticket;
 use tokio::sync::mpsc;
 
 pub use camera::cameras;
+pub use flink_crypto::SecretBytes as Secret;
+pub use flink_turn::Ticket;
 pub use noise::Noise;
-pub use sound::{microphones, speakers};
+pub use sound::{Ring, microphones, speakers};
 
 /// A relay both sides use (D-083).
 #[derive(Clone)]
@@ -45,10 +45,20 @@ pub struct Relay {
 pub struct Key {
     pub index: u32,
     pub generation: u32,
-    pub secret: SecretBytes<32>,
+    pub secret: Secret<32>,
 }
 
-/// Names of the chosen devices; empty: the one the system prefers.
+/// A short name for settings: always the same for a device, and says nothing about it.
+#[must_use]
+pub fn device_id(name: &str) -> String {
+    // FNV-1a.
+    let hash = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("{hash:016x}")
+}
+
+/// The chosen devices, by [`device_id`]; empty: the one the system prefers.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Devices {
     pub microphone: String,
@@ -110,6 +120,9 @@ pub enum Happening {
     Connected,
     /// The connection is interrupted; it may come back.
     Interrupted,
+    /// The other side hung up.
+    Ended,
+    /// No connection, or it did not come back.
     Failed,
     /// What is really on: 1 microphone, 2 camera, 4 screen. For the other side to show.
     Media(u32),
@@ -189,7 +202,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     fn key(index: u32, generation: u32) -> Key {
-        Key { index, generation, secret: SecretBytes::new([index as u8 + 1 + generation as u8 * 2; 32]) }
+        Key { index, generation, secret: Secret::new([index as u8 + 1 + generation as u8 * 2; 32]) }
     }
 
     fn call(own: Option<Key>, offer: Option<(String, Key)>, relays: Vec<Relay>) -> (Call, Receiver<Happening>) {
@@ -307,6 +320,17 @@ mod tests {
         });
         let (address, [ticket, _]) = from.recv_timeout(Duration::from_secs(5)).expect("relay started");
         everything(&[Relay { host: address.ip().to_string(), port: address.port(), ticket }]);
+    }
+
+    #[test]
+    fn hanging_up_reaches_the_other_side() {
+        let mut t = Two::new(&[]);
+        t.until("connected", |t| t.seen.iter().all(|s| s.contains(&Happening::Connected)));
+        let Two { calls: [a, _b], told: [_, from_b], .. } = t;
+        drop(a);
+        let end = std::iter::from_fn(|| from_b.recv_timeout(Duration::from_secs(5)).ok())
+            .find(|h| matches!(h, Happening::Ended | Happening::Failed));
+        assert_eq!(end, Some(Happening::Ended));
     }
 
     #[test]

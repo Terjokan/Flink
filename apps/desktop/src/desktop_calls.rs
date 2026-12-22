@@ -195,8 +195,21 @@ async fn answer(
     Ok(view)
 }
 
+/// Hangs up everything: the app closes or locks.
+pub async fn hang_up_all(s: &mut Session, now: u64) {
+    let calls: Vec<[u8; 16]> = s.calls.keys().copied().collect();
+    for id in calls {
+        let _ = to_others(s, &id, Kind::Hangup(true), now).await;
+        s.calls.remove(&id);
+    }
+}
+
 /// Hangs up a call, or declines an offer (the caller is told).
 async fn hangup(s: &mut Session, req: &Value, now: u64) -> Result<Value, UiError> {
+    if req.get("callId").is_none() {
+        hang_up_all(s, now).await;
+        return Ok(json!({}));
+    }
     let id = call_id(req)?;
     if let Some((caller, offer)) = s.offers.remove(&id) {
         // Declining an offer: tell the caller.

@@ -398,6 +398,7 @@ impl Flink {
                     })),
                 )
             }))
+            .children(self.call_bar(cx))
             .child(
                 row()
                     .flex_none()
@@ -685,6 +686,7 @@ impl Flink {
                     .child(strong(name.to_owned()).truncate())
                     .child(hint(l, sub)),
             )
+            .when(!group && !waiting, |d| d.child(self.call_buttons(id, cx)))
             .child(
                 icon_button(
                     l,
@@ -725,10 +727,12 @@ impl Flink {
                     }
                 }));
         }
+        let call = self.call_in_chat(id, cx);
         let panel = self.details.then(|| self.panel(id, name, contact, cx));
         column()
             .size_full()
             .child(head)
+            .children(call)
             .child(div().flex().flex_1().min_h_0().child(main).children(panel))
     }
 

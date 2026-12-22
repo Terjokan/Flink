@@ -521,6 +521,7 @@ impl Host {
         }
         self.apply_settings().await;
         if let Some(mut s) = self.session.take() {
+            crate::desktop_calls::hang_up_all(&mut s, now_unix()).await;
             self.kept_server = s.network.take_hosted();
         }
         Ok(())

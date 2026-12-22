@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{Device, FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig};
+use cpal::{BufferSize, Device, FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig};
 use opus::{Application, Bitrate, Channels, Encoder, Signal};
 
 use crate::fake::{self, FAKE};
@@ -90,7 +90,10 @@ fn name(d: &Device) -> Option<String> {
 
 #[must_use]
 pub fn microphones() -> Vec<String> {
-    names(cpal::default_host().input_devices())
+    let mut all = names(cpal::default_host().input_devices());
+    // What a speaker plays, offered as a microphone by PulseAudio and PipeWire.
+    all.retain(|n| !n.starts_with("Monitor of "));
+    all
 }
 
 #[must_use]
@@ -102,16 +105,26 @@ pub fn speakers() -> Vec<String> {
 fn device(wanted: &str, input: bool) -> Option<Device> {
     let host = cpal::default_host();
     if !wanted.is_empty() {
+        let chosen = |d: &Device| name(d).is_some_and(|n| crate::device_id(&n) == wanted);
         let found = if input {
-            host.input_devices().ok()?.find(|d| name(d).as_deref() == Some(wanted))
+            host.input_devices().ok()?.find(|d| chosen(d))
         } else {
-            host.output_devices().ok()?.find(|d| name(d).as_deref() == Some(wanted))
+            host.output_devices().ok()?.find(|d| chosen(d))
         };
         if found.is_some() {
             return found;
         }
     }
     if input { host.default_input_device() } else { host.default_output_device() }
+}
+
+/// 20 ms at once. Without a wish PulseAudio and PipeWire collect seconds of sound; Windows
+/// always works in small steps.
+fn quick(mut c: StreamConfig) -> StreamConfig {
+    if cfg!(target_os = "linux") {
+        c.buffer_size = BufferSize::Fixed(c.sample_rate / 50);
+    }
+    c
 }
 
 macro_rules! for_format {
@@ -134,7 +147,9 @@ fn open_microphone(wanted: &str, to: &Sender<SoundOrder>, broken: &Arc<AtomicBoo
     let d = device(wanted, true)?;
     let c = d.default_input_config().ok()?;
     let format = c.sample_format();
-    let stream = for_format!(format, record(&d, c.into(), to.clone(), broken.clone()))?;
+    let stream = [quick(c.into()), c.into()]
+        .into_iter()
+        .find_map(|c| for_format!(format, record(&d, c, to.clone(), broken.clone())))?;
     stream.play().ok()?;
     Some(Box::new(stream))
 }
@@ -179,7 +194,9 @@ fn open_speaker(wanted: &str, from: &Arc<Mutex<Speaker>>, broken: &Arc<AtomicBoo
     let d = device(wanted, false)?;
     let c = d.default_output_config().ok()?;
     let format = c.sample_format();
-    let stream = for_format!(format, play(&d, c.into(), from.clone(), broken.clone()))?;
+    let stream = [quick(c.into()), c.into()]
+        .into_iter()
+        .find_map(|c| for_format!(format, play(&d, c, from.clone(), broken.clone())))?;
     stream.play().ok()?;
     Some(Box::new(stream))
 }
@@ -280,6 +297,57 @@ impl Sound {
         }
         Self(to)
     }
+}
+
+/// The sound of a phone, until dropped.
+pub struct Ring(Arc<AtomicBool>);
+
+impl Drop for Ring {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Ring {
+    /// `for_us`: a melody; otherwise the quiet tone while it rings at the other side.
+    #[must_use]
+    pub fn start(speaker: String, for_us: bool) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let work = move || {
+            let ring = Arc::new(Mutex::new(Speaker::default()));
+            let Some(_open) = open_speaker(&speaker, &ring, &Arc::default()) else {
+                return;
+            };
+            let mut n = 0;
+            while !stopped.load(Ordering::Relaxed) {
+                if let Ok(mut r) = ring.lock() {
+                    while r.ring.len() < r.largest + STEP * 4 {
+                        r.ring.push_back(ring_sample(n, for_us));
+                        n += 1;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let _ = std::thread::Builder::new().name("flink-ring".into()).spawn(work);
+        Self(stop)
+    }
+}
+
+/// Soft notes that fade out, then a pause.
+fn ring_sample(n: u32, for_us: bool) -> f32 {
+    let t = (n % 144_000) as f32 / 48_000.0;
+    let notes: &[f32] = if for_us { &[659.3, 784.0, 987.8, 784.0, 659.3, 784.0] } else { &[440.0] };
+    let length = if for_us { 0.22 } else { 1.0 };
+    let Some(pitch) = notes.get((t / length) as usize) else {
+        return 0.0;
+    };
+    let at = t % length;
+    let wave = (at * pitch * std::f32::consts::TAU).sin() + (at * pitch * 2.0 * std::f32::consts::TAU).sin() * 0.2;
+    // No click at the start, silence at the end.
+    let fade = (at * 100.0).min(1.0) * (1.0 - at / length);
+    wave * fade * if for_us { 0.25 } else { 0.06 }
 }
 
 /// Keeps "speaks" on for a moment, so that it does not flicker.
