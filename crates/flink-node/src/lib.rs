@@ -1,6 +1,8 @@
 //! Relay and full node daemon: a libp2p node that holds mailboxes within its quota.
 #![forbid(unsafe_code)]
 
+mod call_relay;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -90,6 +92,7 @@ async fn start_node_with(
     blobs: Option<Arc<Mutex<BlobHolder>>>,
     mailboxes: Option<&std::path::Path>,
 ) -> Result<FullNode, NetError> {
+    let relay = call_relay::CallRelay::start(&config.listen).await;
     let peer_bytes = config.keypair.public().to_peer_id().to_bytes();
     config.request_timeout = NetConfig::PATIENT;
     config.quiet = true;
@@ -101,7 +104,7 @@ async fn start_node_with(
         None => MailboxHolder::new(cfg),
     };
     let holder = Arc::new(Mutex::new(holder));
-    tokio::spawn(serve(inbound, holder.clone(), blobs.clone()));
+    tokio::spawn(serve(inbound, holder.clone(), blobs.clone(), relay));
     Ok(FullNode {
         handle,
         holder,
@@ -113,16 +116,6 @@ fn handle_blob(blobs: Option<&Arc<Mutex<BlobHolder>>>, payload: &[u8]) -> Option
     let b = blobs?;
     let mut h = b.lock().ok()?;
     Some(h.handle_request(payload, now_unix()))
-}
-
-fn watch_request(payload: &[u8]) -> Option<pb::MailboxWatch> {
-    match decode_limited::<pb::MailboxRequest>(payload)
-        .ok()?
-        .request?
-    {
-        pb::mailbox_request::Request::Watch(w) => Some(w),
-        _ => None,
-    }
 }
 
 /// Answers a watch once an envelope is there that the watcher has not seen, or after
@@ -155,6 +148,7 @@ async fn serve(
     mut inbound: mpsc::Receiver<InboundRequest>,
     holder: Arc<Mutex<MailboxHolder>>,
     blobs: Option<Arc<Mutex<BlobHolder>>>,
+    relay: Option<call_relay::CallRelay>,
 ) {
     let mut table = AvailabilityTable::default();
     let mut bells: HashMap<[u8; 32], Arc<Notify>> = HashMap::new();
@@ -181,7 +175,18 @@ async fn serve(
                     tracing::debug!(event = "node.unsupported_request");
                     continue;
                 }
-                if let Some(w) = watch_request(&req.payload) {
+                let asked = decode_limited::<pb::MailboxRequest>(&req.payload);
+                let asked = asked.ok().and_then(|m| m.request);
+                if let Some(pb::mailbox_request::Request::RelayTicket(_)) = asked {
+                    let ticket = relay.as_ref().and_then(call_relay::CallRelay::ticket);
+                    req.respond(encode_canonical(&pb::MailboxResponse {
+                        relay: ticket,
+                        ..Default::default()
+                    }))
+                    .await;
+                    continue;
+                }
+                if let Some(pb::mailbox_request::Request::Watch(w)) = asked {
                     if let Ok(place) = watchers.clone().try_acquire_owned() {
                         let id = <[u8; 32]>::try_from(w.mailbox_id.as_slice()).unwrap_or_default();
                         let bell = bells.entry(id).or_default().clone();

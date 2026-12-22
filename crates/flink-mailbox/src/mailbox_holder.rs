@@ -574,7 +574,8 @@ impl MailboxHolder {
                         ..Default::default()
                     })
             }
-            None => fail(MailboxError::Malformed),
+            // Answered by the daemon, which runs the relay.
+            Some(Request::RelayTicket(_)) | None => fail(MailboxError::Malformed),
         }
     }
 }

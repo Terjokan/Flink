@@ -50,4 +50,5 @@ zeroizing-alloc = { workspace = true }
 rustix = { workspace = true }
 
 [dev-dependencies]
+flink-turn = { workspace = true }
 serde_json = { workspace = true }

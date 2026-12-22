@@ -107,6 +107,92 @@ fn desktop_commands_end_to_end() {
     t.join().unwrap();
 }
 
+/// One side of a call at the relay, over real UDP.
+struct Relayed {
+    socket: tokio::net::UdpSocket,
+    client: flink_turn::RelayClient,
+    got: Vec<Vec<u8>>,
+}
+
+impl Relayed {
+    async fn start(relays: &Value) -> Self {
+        let r = &relays[0];
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let port = u16::try_from(r["port"].as_u64().unwrap()).unwrap();
+        socket
+            .connect((r["host"].as_str().unwrap(), port))
+            .await
+            .unwrap();
+        let ticket = flink_turn::Ticket {
+            username: r["username"].as_str().unwrap().into(),
+            password: r["credential"].as_str().unwrap().into(),
+        };
+        let client = flink_turn::RelayClient::new(ticket, std::time::Instant::now());
+        let mut this = Self {
+            socket,
+            client,
+            got: Vec::new(),
+        };
+        while this.client.relayed().is_none() {
+            assert!(!this.client.failed());
+            this.step().await;
+        }
+        this
+    }
+
+    async fn step(&mut self) {
+        let now = std::time::Instant::now();
+        self.client.tick(now);
+        while let Some(p) = self.client.outgoing() {
+            self.socket.send(&p).await.unwrap();
+        }
+        let mut b = [0; 1600];
+        let wait = Duration::from_millis(20);
+        if let Ok(Ok(n)) = tokio::time::timeout(wait, self.socket.recv(&mut b)).await
+            && let Some((_, data)) = self.client.handle(&b[..n], now)
+        {
+            self.got.push(data);
+        }
+    }
+}
+
+/// Offer, answer and what is shown reach the other side, and both can use the caller's relay.
+async fn a_call_is_relayed(alice: &mut Host, bob: &mut Host, alice_id: &str, bob_id: &str) {
+    let started = call(alice, "call_start", json!({ "id": bob_id })).await;
+    let id = started["callId"].clone();
+    let offer = json!({ "callId": id, "peer": bob_id, "sdp": "offer" });
+    call(alice, "call_offer", offer).await;
+    let e = wait_event(bob, "call").await;
+    assert_eq!((&e["signal"], &e["callId"]), (&json!("offer"), &id));
+    let relays = call(bob, "call_relays", json!({ "callId": id })).await;
+    assert_eq!(relays, started["relays"]);
+    let answer = json!({ "callId": id, "peer": alice_id, "sdp": "answer" });
+    call(bob, "call_answer", answer).await;
+    assert_eq!(wait_event(alice, "call").await["signal"], "answer");
+    call(bob, "call_media", json!({ "callId": id, "media": 5 })).await;
+    let e = wait_event(alice, "call").await;
+    assert_eq!((&e["signal"], &e["media"]), (&json!("media"), &json!(5)));
+
+    let (mut a, mut b) = (Relayed::start(&relays).await, Relayed::start(&relays).await);
+    let (at_a, at_b) = (a.client.relayed().unwrap(), b.client.relayed().unwrap());
+    for _ in 0..200 {
+        let now = std::time::Instant::now();
+        a.client.send(at_b, b"from a", now);
+        b.client.send(at_a, b"from b", now);
+        a.step().await;
+        b.step().await;
+        if !a.got.is_empty() && !b.got.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(
+        (&a.got[0][..], &b.got[0][..]),
+        (&b"from b"[..], &b"from a"[..])
+    );
+    call(bob, "call_hangup", json!({ "callId": id })).await;
+    assert_eq!(wait_event(alice, "call").await["signal"], "hangup");
+}
+
 async fn scenario() {
     let dir = std::env::temp_dir().join(format!(
         "flink-desktop-{}-{}",
@@ -161,6 +247,8 @@ async fn scenario() {
         call(&mut bob, "contacts", json!({})).await[0]["state"],
         "accepted"
     );
+
+    a_call_is_relayed(&mut alice, &mut bob, &alice_id, &bob_id).await;
 
     // Text both ways, kept in the history.
     call(

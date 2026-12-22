@@ -12,9 +12,10 @@ use std::time::Duration;
 
 use flink_chat::MAX_INVITE_SERVERS;
 use flink_mailbox::BlobHolderConfig;
-use flink_net::{Multiaddr, NetConfig, NodeHandle, PeerId, Protocol, identity};
+use flink_net::{Multiaddr, NetConfig, NodeHandle, PeerId, Protocol, RpcKind, identity};
 use flink_node::{FullNode, start_persistent_node};
 use flink_store::{SqlStore, Store, Table};
+use flink_types::{decode_limited, encode_canonical, limits::MAX_CALL_RELAYS, pb};
 use flink_ui_bridge::UiError;
 use serde_json::{Value, json};
 
@@ -28,6 +29,8 @@ const HOST_BLOB_QUOTA: u64 = 2 << 30;
 const CHECK_EVERY: Duration = Duration::from_secs(5);
 /// Time one server gets to answer.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(6);
+/// Time for a relay ticket: a call waits for it.
+const TICKET_TIMEOUT: Duration = Duration::from_secs(2);
 /// Addresses kept at most (invites can add some).
 const MAX_SERVERS: usize = 32;
 
@@ -165,6 +168,36 @@ pub async fn connect(net: &NodeHandle, (peer, addr): &Server) -> bool {
     tokio::time::timeout(CONNECT_TIMEOUT, attempt)
         .await
         .unwrap_or(false)
+}
+
+/// Asks a server for permission to use its call relay.
+async fn relay_ticket(net: &NodeHandle, (peer, addr): &Server) -> Option<pb::CallRelay> {
+    let mut parts = addr.iter();
+    let host = match parts.next()? {
+        Protocol::Ip4(ip) => ip.to_string(),
+        Protocol::Ip6(ip) => ip.to_string(),
+        Protocol::Dns(h) | Protocol::Dns4(h) | Protocol::Dns6(h) => h.into_owned(),
+        _ => return None,
+    };
+    let own_port = parts.find_map(|p| match p {
+        Protocol::Tcp(port) | Protocol::Udp(port) => Some(port),
+        _ => None,
+    })?;
+    let request = encode_canonical(&pb::MailboxRequest {
+        request: Some(pb::mailbox_request::Request::RelayTicket(true)),
+    });
+    let answer = net.request(*peer, RpcKind::Mailbox, request).await.ok()?;
+    let ticket = decode_limited::<pb::MailboxResponse>(&answer).ok()?.relay?;
+    Some(pb::CallRelay {
+        host,
+        port: if ticket.port == 0 {
+            own_port.into()
+        } else {
+            ticket.port
+        },
+        username: ticket.username,
+        password: ticket.password,
+    })
 }
 
 /// Tries every address at the same time; a server is up when one of its addresses answers.
@@ -370,6 +403,40 @@ impl Network {
             }
         };
         let _ = tokio::time::timeout(patience, waited).await;
+    }
+
+    /// Call relays of the servers that are up, one entry for each of their addresses.
+    pub async fn call_relays(&self) -> Vec<pb::CallRelay> {
+        let up: Vec<Server> = self.links.lock().map_or_else(
+            |_| Vec::new(),
+            |l| {
+                l.targets
+                    .iter()
+                    .filter(|(p, _)| l.up.get(p) == Some(&true))
+                    .cloned()
+                    .collect()
+            },
+        );
+        // Others reach the server in this app under its other addresses.
+        let own = self
+            .hosted_addrs()
+            .into_iter()
+            .filter_map(|a| parse_server(&a.to_string()));
+        let mut asked = tokio::task::JoinSet::new();
+        for server in own.chain(up) {
+            let net = self.net.clone();
+            asked.spawn(async move {
+                tokio::time::timeout(TICKET_TIMEOUT, relay_ticket(&net, &server))
+                    .await
+                    .ok()
+                    .flatten()
+            });
+        }
+        let mut relays: Vec<pb::CallRelay> = asked.join_all().await.into_iter().flatten().collect();
+        // Loopback last: it helps only for calls on one computer.
+        relays.sort_by_key(|r| r.host.starts_with("127."));
+        relays.truncate(MAX_CALL_RELAYS);
+        relays
     }
 
     pub fn is_online(&self) -> bool {

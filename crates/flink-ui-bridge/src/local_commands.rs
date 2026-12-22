@@ -288,6 +288,7 @@ fn call_event(from: &[u8; 32], s: &pb::CallSignal) -> Option<UiEventView> {
         Kind::AnswerSdp(x) => ("answer", x.clone(), String::new()),
         Kind::IceCandidate(x) => ("ice", String::new(), x.clone()),
         Kind::Rekey(_) => ("rekey", String::new(), String::new()),
+        Kind::Media(_) => ("media", String::new(), String::new()),
         Kind::Hangup(_) => ("hangup", String::new(), String::new()),
     };
     Some(UiEventView::Call {
@@ -300,5 +301,9 @@ fn call_event(from: &[u8; 32], s: &pb::CallSignal) -> Option<UiEventView> {
         generation: s.key_generation,
         secret: data_encoding::BASE64.encode(&s.frame_secret),
         relay_only: s.relay_only,
+        media: match s.kind {
+            Some(Kind::Media(m)) => m,
+            _ => 0,
+        },
     })
 }

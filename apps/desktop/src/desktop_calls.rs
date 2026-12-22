@@ -25,6 +25,25 @@ fn key_view(c: &CallSession) -> Value {
     })
 }
 
+/// As WebRTC wants it, with the two parts of the address for the desktop app.
+fn relay_view(relays: &[pb::CallRelay]) -> Value {
+    let one = |r: &pb::CallRelay| {
+        let host = if r.host.contains(':') {
+            format!("[{}]", r.host)
+        } else {
+            r.host.clone()
+        };
+        json!({
+            "urls": [format!("turn:{host}:{}?transport=udp", r.port)],
+            "username": r.username,
+            "credential": r.password,
+            "host": r.host,
+            "port": r.port,
+        })
+    };
+    relays.iter().map(one).collect()
+}
+
 #[allow(clippy::needless_pass_by_value, reason = "used as map_err(net_err)")]
 fn net_err(e: CoreError) -> UiError {
     tracing::warn!(event = "desktop.call_signal_failed", error = %e);
@@ -77,8 +96,10 @@ pub async fn call_command(
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
                 let me = s.client.messenger().account_id();
-                let call = CallSession::start(&me, &[peer], relay, now)?;
-                let view = key_view(&call);
+                let mut call = CallSession::start(&me, &[peer], relay, now)?;
+                call.relays = s.network.call_relays().await;
+                let mut view = key_view(&call);
+                view["relays"] = relay_view(&call.relays);
                 s.calls.insert(call.call_id, call);
                 Ok(view)
             }
@@ -130,8 +151,22 @@ pub async fn call_command(
             .await
         }
         "call_hangup" => hangup(s, req, now).await,
-        // TURN servers come from the signed manifest (M12); none until then.
-        "turn_servers" => Ok(json!([])),
+        // The relays the caller chose, for answering.
+        "call_relays" => call_id(req).and_then(|id| {
+            let (_, offer) = s.offers.get(&id).ok_or(UiError::NotFound)?;
+            Ok(relay_view(&offer.relays))
+        }),
+        // What we send now, for the other side to show.
+        "call_media" => {
+            async {
+                let id = call_id(req)?;
+                let media = req.get("media").and_then(Value::as_u64).unwrap_or(0);
+                let media = u32::try_from(media & 7).unwrap_or(0);
+                to_others(s, &id, Kind::Media(media), now).await?;
+                Ok(json!({}))
+            }
+            .await
+        }
         _ => return None,
     })
 }
@@ -168,6 +203,7 @@ async fn hangup(s: &mut Session, req: &Value, now: u64) -> Result<Value, UiError
         let declined = pb::CallSignal {
             kind: Some(Kind::Hangup(true)),
             frame_secret: Vec::new(),
+            relays: Vec::new(),
             ..offer
         };
         let _ = s.client.send_call_signal(&caller, declined, now).await;

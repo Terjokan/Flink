@@ -15,6 +15,8 @@ pub struct CallSession {
     pub sender_index: u32,
     pub generation: u32,
     pub relay_only: bool,
+    /// Sent with our offer, for both sides to use.
+    pub relays: Vec<pb::CallRelay>,
     own_secret: SecretBytes<32>,
     generation_started: u64,
 }
@@ -60,6 +62,7 @@ impl CallSession {
             sender_index,
             generation: 0,
             relay_only,
+            relays: Vec::new(),
             own_secret: SecretBytes::new(random_array()?),
             generation_started: now,
         })
@@ -86,6 +89,7 @@ impl CallSession {
             sender_index,
             generation: 0,
             relay_only: relay_only || offer.relay_only,
+            relays: offer.relays.clone(),
             own_secret: SecretBytes::new(random_array()?),
             generation_started: now,
         })
@@ -103,6 +107,10 @@ impl CallSession {
                 | pb::call_signal::Kind::AnswerSdp(_)
                 | pb::call_signal::Kind::Rekey(_)
         );
+        let relays = match kind {
+            pb::call_signal::Kind::OfferSdp(_) => self.relays.clone(),
+            _ => Vec::new(),
+        };
         pb::CallSignal {
             call_id: self.call_id.to_vec(),
             kind: Some(kind),
@@ -115,6 +123,7 @@ impl CallSession {
             },
             sender_index: self.sender_index,
             participants: self.participants.iter().map(|p| p.to_vec()).collect(),
+            relays,
         }
     }
 

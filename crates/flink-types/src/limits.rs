@@ -58,6 +58,9 @@ pub const MAX_HOLDERS: usize = 16;
 pub const MAX_GROUP_MEMBERS: usize = 256;
 pub const MAX_GROUP_TITLE: usize = 128;
 pub const MAX_SDP: usize = 16 * 1024;
+/// Call relays named in one offer, and the length of each of their texts.
+pub const MAX_CALL_RELAYS: usize = 4;
+pub const MAX_RELAY_TEXT: usize = 128;
 /// Group calls are a full mesh of at most 6 participants (spec section 4).
 pub const MAX_CALL_PARTICIPANTS: usize = 6;
 pub const MAX_RECEIPT_IDS: usize = 256;

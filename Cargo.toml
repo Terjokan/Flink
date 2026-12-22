@@ -10,6 +10,7 @@ members = [
     "crates/flink-chat",
     "crates/flink-update",
     "crates/flink-core",
+    "crates/flink-turn",
     "crates/flink-node",
     "tools/ceremony",
     "sim",
@@ -30,6 +31,7 @@ default-members = [
     "crates/flink-chat",
     "crates/flink-update",
     "crates/flink-core",
+    "crates/flink-turn",
     "crates/flink-node",
     "tools/ceremony",
     "sim",
@@ -74,6 +76,7 @@ flink-chat = { path = "crates/flink-chat" }
 flink-ui-bridge = { path = "crates/flink-ui-bridge" }
 flink-update = { path = "crates/flink-update" }
 flink-core = { path = "crates/flink-core" }
+flink-turn = { path = "crates/flink-turn" }
 flink-node = { path = "crates/flink-node" }
 flink-mailbox = { path = "crates/flink-mailbox" }
 
@@ -108,6 +111,9 @@ libp2p-connection-limits = "=0.7.0"
 tokio = { version = "=1.54.2", features = ["rt", "rt-multi-thread", "macros", "sync", "time", "signal"] }
 futures = "=0.3.34"
 async-trait = "=0.1.92"
+
+# STUN messages with their signatures, for the call relay (D-083).
+stun-types = { version = "=2.0.6" }
 
 # Storage
 rusqlite = { version = "=0.44.0", features = ["bundled-sqlcipher-vendored-openssl"] }

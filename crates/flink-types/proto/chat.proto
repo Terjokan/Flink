@@ -108,6 +108,8 @@ message CallSignal {
     bool hangup = 5;
     // A new key generation for the same call (rotation, membership change).
     bool rekey = 11;
+    // What the sender sends now: 1 microphone, 2 camera, 4 screen (added together).
+    uint32 media = 12;
   }
   uint32 key_generation = 6;
   bool relay_only = 7;
@@ -118,6 +120,15 @@ message CallSignal {
   uint32 sender_index = 9;
   // Account ids of everyone in the call, at most 6 (full mesh).
   repeated bytes participants = 10;
+  // Offer only: relays both sides use, because a relay connects only its own clients.
+  repeated CallRelay relays = 13;
+}
+
+message CallRelay {
+  string host = 1;
+  uint32 port = 2;
+  string username = 3;
+  string password = 4;
 }
 
 message MailboxUpdate {

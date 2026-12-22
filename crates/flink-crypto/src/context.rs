@@ -61,11 +61,12 @@ pub enum Context {
     ContactRequestDigest,
     HistoryKey,
     UpdateFileKey,
+    RelayTicket,
 }
 
 impl Context {
     /// Every context, for the uniqueness test.
-    pub const ALL: [Context; 59] = [
+    pub const ALL: [Context; 60] = [
         Self::AccountEd25519Seed,
         Self::AccountMlDsaSeed,
         Self::DeviceEd25519Seed,
@@ -125,11 +126,13 @@ impl Context {
         Self::ContactRequestDigest,
         Self::HistoryKey,
         Self::UpdateFileKey,
+        Self::RelayTicket,
     ];
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::HistoryKey => "flink/v1/history-key",
+            Self::RelayTicket => "flink/v1/relay-ticket",
             Self::UpdateFileKey => "flink/v1/update-file-key",
             Self::AccountEd25519Seed => "flink/v1/account-ed25519-seed",
             Self::AccountMlDsaSeed => "flink/v1/account-ml-dsa-65-seed",

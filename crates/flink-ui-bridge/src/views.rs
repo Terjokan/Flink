@@ -134,6 +134,8 @@ pub enum UiEventView {
         generation: u32,
         secret: String,
         relay_only: bool,
+        /// With `signal` "media": 1 microphone, 2 camera, 4 screen.
+        media: u32,
     },
     /// The connection to the network came up or went down.
     Network {

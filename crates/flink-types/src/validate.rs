@@ -1,16 +1,16 @@
 use crate::limits::{
     DEVICE_ID_LEN, ED25519_PUBLIC_LEN, ED25519_SIGNATURE_LEN, HASH_LEN, HINT_LEN,
     KYBER_1024_CIPHERTEXT_LEN, KYBER_1024_PUBLIC_LEN, MASTER_SET_SIZE, MAX_ACCOUNT_DEVICES,
-    MAX_ARTIFACTS, MAX_AUDIT_ROOTS, MAX_BOOTSTRAP_NODES, MAX_CALL_PARTICIPANTS, MAX_CHAT_CONTENT,
-    MAX_CHUNK_CIPHERTEXT, MAX_CHUNKS, MAX_DELETE_IDS, MAX_DISPLAY_NAME, MAX_FETCH_ENVELOPES,
-    MAX_FILE_NAME, MAX_FILE_SIZE, MAX_FRAME, MAX_GROUP_DEVICES, MAX_GROUP_MEMBERS, MAX_GROUP_TITLE,
-    MAX_HINTS, MAX_HOLDERS, MAX_INVITE, MAX_KEPT_ROTATIONS, MAX_MAILBOX_RESPONSE, MAX_MANIFEST,
-    MAX_MASTER_SIGNATURES, MAX_MASTER_SIGNED, MAX_MIME, MAX_MIRRORS, MAX_NONCE, MAX_POW_NONCE,
-    MAX_PROOF, MAX_RECEIPT_IDS, MAX_REGISTRY_VALUE, MAX_RELAY_HOSTS, MAX_SDP, MAX_SEALED,
-    MAX_SHORT_STRING, MAX_SIGNAL_MESSAGE, MAX_SIGNED_BODY, MAX_SIGNED_OBJECT, MAX_TEXT,
-    MAX_TOKEN_UPDATES, MAX_TURN_SERVERS, MAX_URL_LEN, MAX_URLS, MAX_WITNESSES,
-    ML_DSA_65_PUBLIC_LEN, ML_DSA_65_SIGNATURE_LEN, NAME_MAX, SIGNAL_IDENTITY_KEY_LEN,
-    X25519_PUBLIC_LEN,
+    MAX_ARTIFACTS, MAX_AUDIT_ROOTS, MAX_BOOTSTRAP_NODES, MAX_CALL_PARTICIPANTS, MAX_CALL_RELAYS,
+    MAX_CHAT_CONTENT, MAX_CHUNK_CIPHERTEXT, MAX_CHUNKS, MAX_DELETE_IDS, MAX_DISPLAY_NAME,
+    MAX_FETCH_ENVELOPES, MAX_FILE_NAME, MAX_FILE_SIZE, MAX_FRAME, MAX_GROUP_DEVICES,
+    MAX_GROUP_MEMBERS, MAX_GROUP_TITLE, MAX_HINTS, MAX_HOLDERS, MAX_INVITE, MAX_KEPT_ROTATIONS,
+    MAX_MAILBOX_RESPONSE, MAX_MANIFEST, MAX_MASTER_SIGNATURES, MAX_MASTER_SIGNED, MAX_MIME,
+    MAX_MIRRORS, MAX_NONCE, MAX_POW_NONCE, MAX_PROOF, MAX_RECEIPT_IDS, MAX_REGISTRY_VALUE,
+    MAX_RELAY_HOSTS, MAX_RELAY_TEXT, MAX_SDP, MAX_SEALED, MAX_SHORT_STRING, MAX_SIGNAL_MESSAGE,
+    MAX_SIGNED_BODY, MAX_SIGNED_OBJECT, MAX_TEXT, MAX_TOKEN_UPDATES, MAX_TURN_SERVERS, MAX_URL_LEN,
+    MAX_URLS, MAX_WITNESSES, ML_DSA_65_PUBLIC_LEN, ML_DSA_65_SIGNATURE_LEN, NAME_MAX,
+    SIGNAL_IDENTITY_KEY_LEN, X25519_PUBLIC_LEN,
 };
 use crate::pb::call_signal::Kind;
 use crate::pb::chat_content::Body;
@@ -254,6 +254,7 @@ impl Validate for pb::MailboxRequest {
                 exact("token", &w.token, HASH_LEN)?;
                 hints(&w.seen)
             }
+            pb::mailbox_request::Request::RelayTicket(_) => Ok(()),
         }
     }
 }
@@ -626,10 +627,19 @@ impl Validate for pb::ChatContent {
                 if usize::try_from(c.sender_index).map_or(true, |i| i >= MAX_CALL_PARTICIPANTS) {
                     return Err(WireError::Limit("sender_index"));
                 }
+                max_len("relays", c.relays.len(), MAX_CALL_RELAYS)?;
+                for r in &c.relays {
+                    max_len("relay host", r.host.len(), MAX_RELAY_TEXT)?;
+                    max_len("relay username", r.username.len(), MAX_RELAY_TEXT)?;
+                    max_len("relay password", r.password.len(), MAX_RELAY_TEXT)?;
+                    if !(1..=65535).contains(&r.port) {
+                        return Err(WireError::Limit("relay port"));
+                    }
+                }
                 match required("call kind", c.kind.as_ref())? {
                     Kind::OfferSdp(s) | Kind::AnswerSdp(s) => max_len("sdp", s.len(), MAX_SDP),
                     Kind::IceCandidate(s) => max_len("ice", s.len(), 1024),
-                    Kind::Hangup(_) | Kind::Rekey(_) => Ok(()),
+                    Kind::Hangup(_) | Kind::Rekey(_) | Kind::Media(_) => Ok(()),
                 }
             }
             Body::MailboxUpdate(m) => {

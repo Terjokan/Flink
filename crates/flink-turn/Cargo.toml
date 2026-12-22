@@ -1,0 +1,19 @@
+[package]
+name = "flink-turn"
+description = "Passes on the encrypted packets of calls between devices that cannot reach each other (TURN)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+flink-crypto = { workspace = true }
+data-encoding = { workspace = true }
+stun-types = { workspace = true }
+
+[lib]
+path = "src/lib.rs"

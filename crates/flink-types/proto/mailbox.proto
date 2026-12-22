@@ -83,6 +83,8 @@ message MailboxRequest {
     // Replication between holders: padded envelope frame plus its expiry.
     bytes replicate = 5;
     MailboxWatch watch = 6;
+    // Asks for permission to use the call relay of this server (D-083).
+    bool relay_ticket = 7;
   }
 }
 
@@ -92,6 +94,15 @@ message MailboxResponse {
   StorageProbeReply probe = 3;
   // Answer to a watch: hints of the envelopes that were not seen yet.
   repeated bytes hints = 4;
+  RelayTicket relay = 5;
+}
+
+// Permission to use a call relay (TURN over UDP) for some hours.
+message RelayTicket {
+  string username = 1;
+  string password = 2;
+  // 0: the same port number as the server.
+  uint32 port = 3;
 }
 
 // Encrypted file blobs (spec section 4): chunks verified against their hashes by holders and

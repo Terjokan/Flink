@@ -1,5 +1,5 @@
 /// What happened after processing an incoming envelope.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ChatEvent {
     /// Someone wants to become a contact; the person must accept explicitly.
     ContactRequest {
