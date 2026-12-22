@@ -120,13 +120,15 @@ export interface CallEvent {
   kind: "call";
   chat: Hex;
   callId: Hex;
-  signal: "offer" | "answer" | "ice" | "rekey" | "hangup";
+  signal: "offer" | "answer" | "ice" | "rekey" | "media" | "hangup";
   sdp: string;
   candidate: string;
   senderIndex: number;
   generation: number;
   secret: string;
   relayOnly: boolean;
+  // What the other side sends: 1 microphone, 2 camera, 4 screen, added together.
+  media: number;
 }
 
 // Our own frame key for a call: given to the frame-encryption worker only.
@@ -137,7 +139,8 @@ export interface CallKey {
   secret: string;
 }
 
-export interface TurnServer {
+// A relay both sides of a call use. The caller chooses them.
+export interface CallRelay {
   urls: string[];
   username: string;
   credential: string;
@@ -234,13 +237,14 @@ export interface Commands {
   events: [{}, UiEvent[]];
   // Whether the person looks at the app.
   visible: [{ on: boolean }, Record<string, never>];
-  call_start: [{ id: Hex; relayOnly: boolean }, CallKey];
+  call_start: [{ id: Hex; relayOnly: boolean }, CallKey & { relays: CallRelay[] }];
   call_offer: [{ callId: Hex; peer: Hex; sdp: string }, {}];
   call_answer: [{ callId: Hex; peer: Hex; sdp: string }, CallKey];
   call_ice: [{ callId: Hex; peer: Hex; candidate: string }, {}];
   call_rekey: [{ callId: Hex }, CallKey];
   call_hangup: [{ callId: Hex }, {}];
-  turn_servers: [{}, TurnServer[]];
+  call_relays: [{ callId: Hex }, CallRelay[]];
+  call_media: [{ callId: Hex; media: number }, {}];
   network_status: [{}, NetworkStatus];
   add_server: [{ address: string }, NetworkStatus];
   remove_server: [{ id: string }, NetworkStatus];

@@ -304,10 +304,13 @@ progress { width: 100%; height: 0.5rem; accent-color: var(--accent); }
 .call header { display: flex; align-items: center; gap: 0.8rem; }
 .call h1 { font-size: 1.1rem; }
 .call-status { color: var(--muted); font-size: 0.9rem; }
-.videos { flex: 1; min-height: 0; position: relative; }
-.videos video { background: #000; border-radius: 14px; }
-.videos .remote { width: 100%; height: 100%; object-fit: contain; }
-.videos .local { position: absolute; right: 1rem; bottom: 1rem; width: min(14rem, 30%); aspect-ratio: 4 / 3; object-fit: cover; box-shadow: var(--shadow); }
+.videos { flex: 1; min-height: 0; position: relative; display: flex; gap: 0.6rem; align-items: center; justify-content: center; }
+.videos video { display: none; background: #000; border-radius: 14px; min-width: 0; object-fit: contain; }
+.videos .face .avatar { width: 7rem; height: 7rem; font-size: 2.6rem; }
+.their-camera .remote, .their-screen .screen { display: block; flex: 1; width: 100%; height: 100%; }
+.their-camera .face, .their-screen .face { display: none; }
+.their-screen .remote { flex: 0 1 14rem; height: auto; align-self: flex-start; }
+.own-camera .local { display: block; position: absolute; right: 1rem; bottom: 1rem; width: min(14rem, 30%); aspect-ratio: 4 / 3; object-fit: cover; box-shadow: var(--shadow); transform: scaleX(-1); }
 .call .actions { justify-content: center; }
 
 @media (max-width: 1050px) {

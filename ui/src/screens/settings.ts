@@ -9,13 +9,14 @@ import { h, icon } from "../dom.js";
 import { detectLang, setLang, t, type Lang } from "../i18n.js";
 import { friendsScreen } from "./friends.js";
 
-export type SettingsSection = "account" | "appearance" | "connection" | "privacy" | "notify" | "lock" | "updates";
+export type SettingsSection = "account" | "appearance" | "connection" | "privacy" | "notify" | "calls" | "lock" | "updates";
 const SECTIONS: [SettingsSection, string][] = [
   ["account", "user"],
   ["appearance", "palette"],
   ["connection", "server"],
   ["privacy", "shield"],
   ["notify", "bell"],
+  ["calls", "phone"],
   ["lock", "lock"],
   ["updates", "info"],
 ];
@@ -158,6 +159,9 @@ export function settingsScreen(section: SettingsSection): Screen {
         notify: async () => [
           check("notify", "notify", t("notify.on"), t("notify.on_hint")),
           field("background", t("notify.phone"), select("background", ["0", "1", "2"].map((n): [string, string] => [n, t(`notify.phone_${n}`)]), s["background"] ?? "1"), t("notify.phone_hint")),
+        ],
+        calls: async () => [
+          field("noise", t("calls.noise"), select("call_noise", ["strong", "light", "off"].map((v): [string, string] => [v, t(`calls.noise_${v}`)]), s["call_noise"] ?? "strong"), t("calls.noise_web_hint")),
         ],
         lock: async () => [
           app.status.platform === "web" ? h("p", { attrs: { class: "callout" } }, t("lock.web")) : null,

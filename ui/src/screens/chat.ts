@@ -449,9 +449,9 @@ export function chatScreen(id: string, name: string, group: boolean): Screen {
     shown = state;
     const waiting = contact?.state === "outgoing";
     const sub = group ? t("group.count", { n: members?.length ?? 0 }) : waiting ? t("list.waiting") : t("chat.encrypted");
-    const call = (): void => {
+    const call = (camera: boolean): void => {
       if (!callsSupported()) return app.say(t("call.unsupported"));
-      app.show(callScreen(id, name, null));
+      app.show(callScreen(id, name, null, camera));
     };
     const details = iconButton(group ? "users" : "info", t("chat.details"), () => {
       const root = view;
@@ -467,7 +467,8 @@ export function chatScreen(id: string, name: string, group: boolean): Screen {
         name,
         avatar(name, id, "small"),
         h("span", { attrs: { class: "row-sub" } }, sub),
-        !group && !waiting && app.status.network ? iconButton("phone", t("action.call"), call) : null,
+        !group && !waiting && app.status.network ? iconButton("phone", t("action.call"), () => call(false)) : null,
+        !group && !waiting && app.status.network ? iconButton("video", t("action.video_call"), () => call(true)) : null,
         details,
       ),
     );

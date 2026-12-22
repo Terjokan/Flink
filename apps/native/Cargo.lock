@@ -2824,6 +2824,7 @@ name = "flink-calls"
 version = "0.1.0"
 dependencies = [
  "cpal",
+ "data-encoding",
  "flink-chat",
  "flink-crypto",
  "flink-picture",

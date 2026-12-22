@@ -115,9 +115,10 @@ async function incomingCall(app: App, offer: CallEvent): Promise<void> {
   const name = contacts.find((c) => c.id === offer.chat)?.name ?? "?";
   const choice = await ask(t("call.incoming_title"), [t("call.incoming_text", { name })], [
     { label: t("action.decline"), value: "no" },
+    { label: t("action.answer_video"), value: "video" },
     { label: t("action.answer"), value: "yes", primary: true },
   ]);
-  if (choice === "yes") app.show(callScreen(offer.chat, name, offer));
+  if (choice === "yes" || choice === "video") app.show(callScreen(offer.chat, name, offer, choice === "video"));
   else void app.core.call("call_hangup", { callId: offer.callId }).catch(() => undefined);
 }
 

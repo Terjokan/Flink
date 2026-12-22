@@ -2,6 +2,9 @@
 // worker (RTCRtpScriptTransform with the WebAssembly core), so DTLS-SRTP is only an outer
 // layer (spec section 4). Without RTCRtpScriptTransform the call does not start: media is
 // never sent with only the transport encryption.
+//
+// Every call has three lines in this order: microphone, camera, screen. The desktop app does
+// the same. Turning something on or off only changes what a line carries.
 import type { App, Screen } from "../app.js";
 import { avatar, button } from "../app.js";
 import type { CallEvent, CallKey, UiEvent } from "../core_api.js";
@@ -11,6 +14,11 @@ import { createCallWorker } from "../trusted.js";
 import { chatScreen } from "./chat.js";
 
 const REKEY_MS = 10 * 60 * 1000;
+// Nobody answers for so long: hang up.
+const RING_MS = 60 * 1000;
+const MICROPHONE = 1;
+const CAMERA = 2;
+const SCREEN = 4;
 
 declare class RTCRtpScriptTransform {
   constructor(worker: Worker, options: { role: "send" | "recv"; senderIndex: number });
@@ -27,105 +35,210 @@ export function callsSupported(): boolean {
   return typeof (globalThis as { RTCRtpScriptTransform?: unknown }).RTCRtpScriptTransform !== "undefined";
 }
 
-export function callScreen(peer: string, name: string, offer: CallEvent | null): Screen {
+// Phones have no way to share the screen from a web view.
+function screenSupported(): boolean {
+  return typeof (navigator.mediaDevices as Partial<MediaDevices> | undefined)?.getDisplayMedia === "function";
+}
+
+// Both ways of filtering are built into the browser or system; "strong" asks for the one that
+// leaves only voices, where it exists.
+function microphoneWish(noise: string): MediaTrackConstraints {
+  const wish: MediaTrackConstraints & { voiceIsolation?: boolean } = {
+    echoCancellation: true,
+    autoGainControl: true,
+    noiseSuppression: noise !== "off",
+    voiceIsolation: noise === "strong",
+  };
+  return wish;
+}
+
+export function callScreen(peer: string, name: string, offer: CallEvent | null, withCamera: boolean): Screen {
   let view: HTMLElement | null = null;
   let pc: RTCPeerConnection | null = null;
   let worker: Worker | null = null;
-  let stream: MediaStream | null = null;
   let callId = offer?.callId ?? "";
   let rekey = 0;
+  let ringing = 0;
   let ended = false;
+  let answered = offer !== null;
+  let relayOnly = false;
+  let media = MICROPHONE;
+  let theirs = MICROPHONE;
+  // Ours: microphone, camera, screen.
+  const tracks: (MediaStreamTrack | null)[] = [null, null, null];
+  let queue: Promise<void> = Promise.resolve();
   const pendingIce: RTCIceCandidateInit[] = [];
-  const statusLine = h("p", { attrs: { class: "call-status", "aria-live": "polite" } }, t("call.connecting"));
-  const local = h("video", { attrs: { class: "local", "aria-label": t("call.you") } });
-  const remote = h("video", { attrs: { class: "remote", "aria-label": t("call.them", { name }) } });
-  local.muted = true;
-  local.autoplay = true;
-  remote.autoplay = true;
+  const statusLine = h("p", { attrs: { class: "call-status", "aria-live": "polite" } }, t(offer ? "call.connecting" : "call.ringing"));
+  const video = (cls: string, label: string): HTMLVideoElement => {
+    const v = h("video", { attrs: { class: cls, "aria-label": label } });
+    v.autoplay = true;
+    v.muted = true;
+    v.playsInline = true;
+    return v;
+  };
+  const local = video("local", t("call.you"));
+  const remote = video("remote", t("call.them", { name }));
+  const screen = video("screen", t("call.screen_of", { name }));
+  const sound = h("audio", null);
+  sound.autoplay = true;
+  const face = h("div", { attrs: { class: "face" } }, avatar(name, peer));
+  const stage = h("div", { attrs: { class: "videos" } }, screen, remote, face, sound, local);
+
+  function layout(): void {
+    stage.classList.toggle("their-camera", (theirs & CAMERA) !== 0);
+    stage.classList.toggle("their-screen", (theirs & SCREEN) !== 0);
+    stage.classList.toggle("own-camera", (media & CAMERA) !== 0);
+    paint();
+  }
 
   function setKey(type: "own" | "peer", key: { senderIndex: number; generation: number; secret: string }): void {
     worker?.postMessage({ type, callId: hexToBytes(callId), senderIndex: key.senderIndex, generation: key.generation, secret: base64ToBytes(key.secret) });
   }
 
-  function stop(app: App, tellPeer: boolean): void {
+  function stop(app: App, tellPeer: boolean, message = t("call.ended")): void {
     if (ended) return;
     ended = true;
     clearInterval(rekey);
+    clearTimeout(ringing);
     pc?.close();
-    stream?.getTracks().forEach((tr) => tr.stop());
+    for (const track of tracks) track?.stop();
     worker?.terminate();
     if (tellPeer && callId) void app.core.call("call_hangup", { callId }).catch(() => undefined);
-    app.say(t("call.ended"));
+    app.say(message);
     app.show(chatScreen(peer, name, false));
+  }
+
+  // Before there is a connection, the other side learns it with the first signal after it.
+  function tellMedia(app: App): void {
+    if (pc?.connectionState === "connected") void app.core.call("call_media", { callId, media }).catch(() => undefined);
+  }
+
+  async function put(line: number, track: MediaStreamTrack | null): Promise<void> {
+    const old = tracks[line];
+    tracks[line] = track;
+    if (old && old !== track) old.stop();
+    await pc?.getTransceivers()[line]?.sender.replaceTrack(track);
+    const bit = 1 << line;
+    media = track?.enabled ? media | bit : media & ~bit;
+    if (line === 1) local.srcObject = track ? new MediaStream([track]) : null;
+    layout();
+  }
+
+  async function setCamera(app: App, on: boolean): Promise<void> {
+    try {
+      const stream = on ? await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 } } }) : null;
+      if (ended) return stream?.getTracks().forEach((tr) => tr.stop());
+      await put(1, stream?.getVideoTracks()[0] ?? null);
+    } catch {
+      app.say(t("call.no_camera"));
+    }
+    tellMedia(app);
+  }
+
+  async function setScreen(app: App, on: boolean): Promise<void> {
+    try {
+      const stream = on ? await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { max: 30 } }, audio: false }) : null;
+      if (ended) return stream?.getTracks().forEach((tr) => tr.stop());
+      const track = stream?.getVideoTracks()[0] ?? null;
+      if (track) {
+        track.contentHint = "detail";
+        // Stopped in the browser's own bar.
+        track.addEventListener("ended", () => {
+          if (tracks[2] === track) void setScreen(app, false);
+        });
+      }
+      await put(2, track);
+    } catch (e) {
+      // Closing the choice of the browser is no problem to report.
+      if ((e as DOMException).name !== "NotAllowedError") app.say(t("call.no_screen"));
+    }
+    tellMedia(app);
+  }
+
+  // Encryption for all lines, before anything is sent or shown.
+  function protect(peerIndex: number): void {
+    if (!pc || !worker) return;
+    const vp8 = RTCRtpReceiver.getCapabilities("video")?.codecs.filter((c) => c.mimeType === "video/VP8") ?? [];
+    pc.getTransceivers().forEach((tr, line) => {
+      (tr.sender as RTCRtpSender & { transform: unknown }).transform = new RTCRtpScriptTransform(worker as Worker, { role: "send", senderIndex: 0 });
+      (tr.receiver as RTCRtpReceiver & { transform: unknown }).transform = new RTCRtpScriptTransform(worker as Worker, { role: "recv", senderIndex: peerIndex });
+      tr.direction = "sendrecv";
+      // The clear header length of encrypted video frames is VP8's (D-054).
+      if (line > 0 && vp8.length > 0) tr.setCodecPreferences(vp8);
+      const show = [sound, remote, screen][line];
+      if (show) show.srcObject = new MediaStream([tr.receiver.track]);
+    });
   }
 
   async function setup(app: App): Promise<void> {
     if (!callsSupported()) {
-      app.say(t("call.unsupported"));
       if (offer) void app.core.call("call_hangup", { callId });
-      return app.show(chatScreen(peer, name, false));
+      return stop(app, false, t("call.unsupported"));
     }
     const settings = await app.core.call("get_settings", {});
-    const relayOnly = settings["hide_my_ip"] === "1" || (offer?.relayOnly ?? false);
-    const turn = await app.core.call("turn_servers", {});
-    if (relayOnly && turn.length === 0) {
-      app.say(t("call.relay_needs_turn"));
-      if (offer) void app.core.call("call_hangup", { callId });
-      return app.show(chatScreen(peer, name, false));
-    }
+    relayOnly = settings["hide_my_ip"] === "1" || (offer?.relayOnly ?? false);
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: microphoneWish(settings["call_noise"] ?? "strong") });
+      if (ended) return stream.getTracks().forEach((tr) => tr.stop());
+      tracks[0] = stream.getAudioTracks()[0] ?? null;
     } catch {
-      app.say(t("call.no_media"));
-      if (offer) void app.core.call("call_hangup", { callId });
-      return app.show(chatScreen(peer, name, false));
+      return stop(app, offer !== null, t("call.no_microphone"));
     }
-    local.srcObject = stream;
-    worker = createCallWorker();
-    pc = new RTCPeerConnection({
-      iceServers: turn.map((s) => ({ urls: s.urls, username: s.username, credential: s.credential })),
-      iceTransportPolicy: relayOnly ? "relay" : "all",
-    });
     let key: CallKey | null = null;
-    if (!offer) {
-      key = await app.core.call("call_start", { id: peer, relayOnly });
-      callId = key.callId;
-      setKey("own", key);
+    let relays;
+    if (offer) {
+      relays = await app.core.call("call_relays", { callId });
     } else {
-      setKey("peer", offer);
+      const started = await app.core.call("call_start", { id: peer, relayOnly });
+      if (ended) return void app.core.call("call_hangup", { callId: started.callId }).catch(() => undefined);
+      key = started;
+      relays = started.relays;
+      callId = started.callId;
+    }
+    if (relayOnly && relays.length === 0) return stop(app, true, t("call.relay_needs_turn"));
+    worker = createCallWorker();
+    if (key) setKey("own", key);
+    if (offer) setKey("peer", offer);
+    pc = new RTCPeerConnection({
+      iceServers: relays.map((r) => ({ urls: r.urls, username: r.username, credential: r.credential })),
+      iceTransportPolicy: relayOnly ? "relay" : "all",
+      bundlePolicy: "max-bundle",
+    });
+    const connection = pc;
+    connection.addEventListener("icecandidate", (ev) => {
+      if (ev.candidate?.candidate) void app.core.call("call_ice", { callId, peer, candidate: JSON.stringify(ev.candidate.toJSON()) }).catch(() => undefined);
+    });
+    connection.addEventListener("connectionstatechange", () => {
+      const state = connection.connectionState;
+      if (state === "connected") {
+        clearTimeout(ringing);
+        statusLine.textContent = t("call.connected");
+        tellMedia(app);
+      }
+      if (state === "disconnected") statusLine.textContent = t("call.interrupted");
+      if (state === "failed") stop(app, true, t("call.failed"));
+    });
+    if (offer) {
+      await connection.setRemoteDescription({ type: "offer", sdp: offer.sdp });
+    } else {
+      for (const kind of ["audio", "video", "video"]) connection.addTransceiver(kind, { direction: "sendrecv" });
     }
     // 1:1: the two participants have indexes 0 and 1.
-    const peerIndex = offer ? offer.senderIndex : 1 - (key?.senderIndex ?? 0);
-    for (const track of stream.getTracks()) {
-      const sender = pc.addTrack(track, stream);
-      (sender as RTCRtpSender & { transform: unknown }).transform = new RTCRtpScriptTransform(worker, { role: "send", senderIndex: 0 });
-    }
-    // The clear header length of encrypted video frames is VP8's (D-054): prefer VP8.
-    const vp8 = RTCRtpReceiver.getCapabilities("video")?.codecs.filter((c) => c.mimeType === "video/VP8") ?? [];
-    for (const tr of pc.getTransceivers()) {
-      if (tr.sender.track?.kind === "video" && vp8.length > 0) tr.setCodecPreferences(vp8);
-    }
-    pc.addEventListener("track", (ev) => {
-      (ev.receiver as RTCRtpReceiver & { transform: unknown }).transform = new RTCRtpScriptTransform(worker as Worker, { role: "recv", senderIndex: peerIndex });
-      remote.srcObject = ev.streams[0] ?? null;
-    });
-    pc.addEventListener("icecandidate", (ev) => {
-      if (ev.candidate) void app.core.call("call_ice", { callId, peer, candidate: JSON.stringify(ev.candidate.toJSON()) }).catch(() => undefined);
-    });
-    pc.addEventListener("connectionstatechange", () => {
-      if (pc?.connectionState === "connected") statusLine.textContent = t("call.connected");
-      if (pc?.connectionState === "failed") stop(app, true);
-    });
-    if (!offer) {
-      const desc = await pc.createOffer();
-      await pc.setLocalDescription(desc);
-      await app.core.call("call_offer", { callId, peer, sdp: desc.sdp ?? "" });
-    } else {
-      await pc.setRemoteDescription({ type: "offer", sdp: offer.sdp });
-      for (const c of pendingIce.splice(0)) await pc.addIceCandidate(c);
-      const desc = await pc.createAnswer();
-      await pc.setLocalDescription(desc);
+    protect(offer ? offer.senderIndex : 1 - (key?.senderIndex ?? 0));
+    await put(0, tracks[0] ?? null);
+    if (withCamera) await setCamera(app, true);
+    if (ended) return;
+    if (offer) {
+      for (const c of pendingIce.splice(0)) await connection.addIceCandidate(c);
+      const desc = await connection.createAnswer();
+      // The core knows the call only after this; addresses go out afterwards.
       setKey("own", await app.core.call("call_answer", { callId, peer, sdp: desc.sdp ?? "" }));
+      await connection.setLocalDescription(desc);
+    } else {
+      const desc = await connection.createOffer();
+      await app.core.call("call_offer", { callId, peer, sdp: desc.sdp ?? "" });
+      await connection.setLocalDescription(desc);
+      ringing = setTimeout(() => stop(app, true, t("call.no_answer", { name })), RING_MS);
     }
     // A new key generation every 10 minutes (spec section 4).
     rekey = setInterval(() => {
@@ -134,30 +247,47 @@ export function callScreen(peer: string, name: string, offer: CallEvent | null):
   }
 
   async function onCall(app: App, ev: CallEvent): Promise<void> {
-    if (ev.callId !== callId || ev.chat !== peer || !pc) {
-      if (ev.callId === callId && ev.signal === "ice") pendingIce.push(JSON.parse(ev.candidate) as RTCIceCandidateInit);
-      return;
+    if (ev.signal === "offer") {
+      // Busy. Whoever called is told, and can write instead.
+      return void app.core.call("call_hangup", { callId: ev.callId }).catch(() => undefined);
     }
+    if (ev.callId !== callId || ev.chat !== peer) return;
     switch (ev.signal) {
       case "answer":
+        if (answered || !pc) return;
+        answered = true;
+        clearTimeout(ringing);
+        statusLine.textContent = t("call.connecting");
         setKey("peer", ev);
         await pc.setRemoteDescription({ type: "answer", sdp: ev.sdp });
         for (const c of pendingIce.splice(0)) await pc.addIceCandidate(c);
         break;
       case "ice": {
         const c = JSON.parse(ev.candidate) as RTCIceCandidateInit;
-        if (pc.remoteDescription) await pc.addIceCandidate(c);
-        else pendingIce.push(c);
+        if (pc?.remoteDescription) await pc.addIceCandidate(c);
+        else if (pendingIce.length < 64) pendingIce.push(c);
         break;
       }
       case "rekey":
         setKey("peer", ev);
         break;
+      case "media":
+        theirs = ev.media;
+        layout();
+        break;
       case "hangup":
-        stop(app, false);
+        stop(app, false, answered ? t("call.ended") : t("call.declined", { name }));
         break;
-      default:
-        break;
+    }
+  }
+
+  const buttons: { el: HTMLButtonElement; bit: number; on: string; off: string }[] = [];
+  function paint(): void {
+    for (const b of buttons) {
+      const on = (media & b.bit) !== 0;
+      const label = b.el.querySelector("span");
+      if (label) label.textContent = t(on ? b.on : b.off);
+      b.el.classList.toggle("on", on);
     }
   }
 
@@ -165,34 +295,39 @@ export function callScreen(peer: string, name: string, offer: CallEvent | null):
     fastPoll: true,
     async render(app: App) {
       if (view) return view;
-      const toggle = (kind: "audio" | "video", btn: HTMLButtonElement, on: string, off: string): void => {
-        const tracks = kind === "audio" ? stream?.getAudioTracks() : stream?.getVideoTracks();
-        const enabled = !(tracks?.[0]?.enabled ?? true);
-        tracks?.forEach((tr) => (tr.enabled = enabled));
-        const label = btn.querySelector("span");
-        if (label) label.textContent = enabled ? on : off;
-        btn.setAttribute("aria-pressed", String(!enabled));
+      const toggle = (bit: number, icon: string, on: string, off: string, run: () => void): HTMLButtonElement => {
+        const el = button(t(off), "secondary", run, icon);
+        buttons.push({ el, bit, on, off });
+        return el;
       };
-      const mute: HTMLButtonElement = button(t("action.mute"), "secondary", () => toggle("audio", mute, t("action.mute"), t("action.unmute")), "mic");
-      const cam: HTMLButtonElement = button(t("action.camera_off"), "secondary", () => toggle("video", cam, t("action.camera_off"), t("action.camera_on")), "video");
       view = h(
         "main",
         { attrs: { class: "call" } },
         h("header", null, avatar(name, peer), h("div", null, h("h1", null, t("call.title", { name })), statusLine)),
-        h("div", { attrs: { class: "videos" } }, remote, local),
+        stage,
         h(
           "div",
           { attrs: { class: "actions" } },
-          mute,
-          cam,
+          toggle(MICROPHONE, "mic", "action.mute", "action.unmute", () => {
+            const track = tracks[0];
+            if (!track) return;
+            track.enabled = !track.enabled;
+            media ^= MICROPHONE;
+            layout();
+            tellMedia(app);
+          }),
+          toggle(CAMERA, "video", "action.camera_off", "action.camera_on", () => void setCamera(app, (media & CAMERA) === 0)),
+          screenSupported() ? toggle(SCREEN, "screen", "action.screen_off", "action.screen_on", () => void setScreen(app, (media & SCREEN) === 0)) : null,
           button(t("action.hang_up"), "danger", () => stop(app, true), "phone-off"),
         ),
       );
-      void setup(app).catch(() => stop(app, true));
+      layout();
+      void setup(app).catch(() => stop(app, true, t("call.failed")));
       return view;
     },
     onEvents(app: App, events: UiEvent[]) {
-      for (const ev of events) if (ev.kind === "call") void onCall(app, ev);
+      // One after the other: addresses must not overtake the answer.
+      for (const ev of events) if (ev.kind === "call") queue = queue.then(() => onCall(app, ev)).catch(() => undefined);
     },
   };
 }

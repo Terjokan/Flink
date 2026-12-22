@@ -32,3 +32,10 @@ cpal = { version = "0.18", features = ["pulseaudio"] }
 [target.'cfg(windows)'.dependencies]
 cpal = "0.18"
 windows-capture = "2"
+
+[dev-dependencies]
+data-encoding = "=2.11.1"
+
+[[example]]
+name = "bridge"
+required-features = ["fake"]

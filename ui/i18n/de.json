@@ -90,6 +90,7 @@
   "calls.noise_light": "Leicht",
   "calls.noise_off": "Aus",
   "calls.noise_strong": "Stark",
+  "calls.noise_web_hint": "Filtert Tastatur, Verkehr und Rauschen aus deinem Mikrofon. Wie gut das gelingt, hängt hier vom Gerät ab. Für Musik schalte es aus.",
   "calls.refresh": "Geräte neu suchen",
   "calls.speaker": "Lautsprecher",
   "calls.system": "Wie im System eingestellt",

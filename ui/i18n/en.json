@@ -90,6 +90,7 @@
   "calls.noise_light": "Light",
   "calls.noise_off": "Off",
   "calls.noise_strong": "Strong",
+  "calls.noise_web_hint": "Filters keyboards, traffic and hiss out of your microphone. How well that works depends on the device here. Turn it off for music.",
   "calls.refresh": "Look for devices again",
   "calls.speaker": "Speakers",
   "calls.system": "As set in the system",
