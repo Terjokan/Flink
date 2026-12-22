@@ -3,11 +3,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use flink_chat::{ChatEvent, MessageRef, Messenger, OutgoingEnvelope, decode_invite_link};
-use flink_mailbox::{DEFAULT_COPIES, MAILBOX_POW_BITS, MailboxOwner, envelope_id, watch_hash};
-use flink_net::{InboundRequest, Multiaddr, NodeHandle, PeerId, RpcKind};
+use flink_mailbox::{
+    DEFAULT_COPIES, MAILBOX_POW_BITS, MAX_COPIES, MIN_ONLINE_AT_SEND, MailboxOwner, copies_suffice,
+    envelope_id, storage_proof, watch_hash,
+};
+use flink_net::{InboundRequest, Multiaddr, NodeHandle, PeerId, Protocol, RpcKind};
 use flink_store::Store;
 use flink_types::{decode_limited, encode_canonical, pb};
 use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 
 use crate::CoreError;
 
@@ -27,6 +31,10 @@ const FETCH_BATCH: u32 = 64;
 const STATUS_OK: u32 = 0;
 /// Direct deliveries we answer with this when the frame could not be processed.
 const STATUS_REFUSED: u32 = 1;
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 fn stored(
     chat: &[u8; 32],
@@ -69,6 +77,10 @@ pub struct FlinkClient<S: Store> {
     pub(crate) max_file_size: u64,
     /// Devices that are being dialled, or could not be reached a moment ago.
     unreachable: Arc<Mutex<HashMap<PeerId, Unreachable>>>,
+    /// Members that hold our mailboxes.
+    homes: Mutex<HashMap<[u8; 32], Vec<PeerId>>>,
+    /// Members that did not answer a moment ago.
+    silent: Mutex<HashMap<PeerId, Instant>>,
 }
 
 #[derive(Clone, Copy)]
@@ -90,6 +102,21 @@ const DIRECT_WAIT: Duration = Duration::from_millis(1500);
 const DIRECT_ANSWER: Duration = Duration::from_secs(5);
 /// A device that cannot be reached (a phone behind NAT) is not dialled again for this long.
 const DIRECT_AGAIN: Duration = Duration::from_secs(60);
+
+/// How long the first contact through a relay may take until both routers let the direct
+/// connection through.
+const PUNCH_TIME: Duration = Duration::from_secs(10);
+/// How long an address of a device may take to answer before relays are tried.
+const DIAL_TIME: Duration = Duration::from_secs(4);
+
+/// So many members around a mailbox id are asked for it. Members come and go, so the owner and a
+/// sender may see different ones next to it; among so many they find the same.
+const NEIGHBOURS: usize = 20;
+const HOLDER_ANSWER: Duration = Duration::from_secs(5);
+/// Once enough members answered, the others get this long.
+const HOLDER_GRACE: Duration = Duration::from_millis(1500);
+/// A member that did not answer is left alone for this long.
+const HOLDER_AGAIN: Duration = Duration::from_secs(30);
 
 /// Direct deliveries waiting to be processed. When full, senders are refused and use the
 /// mailbox instead.
@@ -132,10 +159,35 @@ async fn accept_direct(
     }
 }
 
-/// Connects to a device through its presence record (or an existing connection).
+/// Dials all addresses at once; true when the device answered at one of them.
+async fn dial_any(net: &NodeHandle, peer: PeerId, addrs: Vec<Multiaddr>) -> bool {
+    let mut dials = JoinSet::new();
+    for addr in addrs {
+        let net = net.clone();
+        let addr = addr.with_p2p(peer).unwrap_or_else(|a| a);
+        dials.spawn(async move { net.dial(addr).await.is_ok() });
+    }
+    let answered = async {
+        while let Some(done) = dials.join_next().await {
+            if done.is_ok_and(|ok| ok) {
+                return true;
+            }
+        }
+        false
+    };
+    tokio::time::timeout(DIAL_TIME, answered)
+        .await
+        .unwrap_or(false)
+}
+
+/// Connects directly to a device: over an existing connection, at its addresses, or through both
+/// routers after a relay introduced the two (D-087). Relays never carry more than that.
 pub(crate) async fn connect_device(net: &NodeHandle, peer: PeerId) -> bool {
-    if net.handshake(peer).await.is_ok() {
+    if net.handshake(peer).await.is_ok() && net.is_direct(peer).await {
         return true;
+    }
+    if net.is_private() {
+        return false;
     }
     let Ok(bytes) = net.get_record(presence_key(&peer)).await else {
         return false;
@@ -146,16 +198,60 @@ pub(crate) async fn connect_device(net: &NodeHandle, peer: PeerId) -> bool {
     if record.expires < now_unix() {
         return false;
     }
-    for raw in record.addrs {
-        let Ok(addr) = Multiaddr::try_from(raw) else {
-            continue;
-        };
-        let addr = addr.with_p2p(peer).unwrap_or_else(|a| a);
-        if net.dial(addr).await.is_ok() && net.handshake(peer).await.is_ok() {
-            return true;
+    let (circuits, direct): (Vec<Multiaddr>, Vec<Multiaddr>) = record
+        .addrs
+        .into_iter()
+        .filter_map(|raw| Multiaddr::try_from(raw).ok())
+        .partition(|a| a.iter().any(|p| matches!(p, Protocol::P2pCircuit)));
+    let there = dial_any(net, peer, direct).await
+        || (dial_any(net, peer, circuits).await && net.direct(peer, PUNCH_TIME).await);
+    there && net.handshake(peer).await.is_ok()
+}
+
+async fn ask_holder(
+    net: &NodeHandle,
+    peer: PeerId,
+    request: pb::mailbox_request::Request,
+) -> Option<pb::MailboxResponse> {
+    let bytes = encode_canonical(&pb::MailboxRequest {
+        request: Some(request),
+    });
+    let answer = net.request(peer, RpcKind::Mailbox, bytes);
+    match tokio::time::timeout(HOLDER_ANSWER, answer).await {
+        Ok(Ok(reply)) => decode_limited::<pb::MailboxResponse>(&reply).ok(),
+        Ok(Err(e)) => {
+            tracing::debug!(event = "client.holder_failed", error = %e);
+            None
         }
+        Err(_) => None,
     }
-    false
+}
+
+/// Stores an envelope and lets the holder prove that it kept it. Returns the level at which the
+/// copy counts: who only claims to have it counts as never online.
+async fn store_at(net: &NodeHandle, peer: PeerId, e: &OutgoingEnvelope) -> Option<Option<u8>> {
+    use pb::mailbox_request::Request;
+    let put = ask_holder(net, peer, Request::Put(e.frame.clone())).await?;
+    if put.status != STATUS_OK {
+        tracing::debug!(event = "client.put_refused", status = put.status);
+        return Some(None);
+    }
+    let Ok(challenge) = flink_crypto::random_array::<32>() else {
+        return Some(Some(0));
+    };
+    let probe = Request::Probe(pb::StorageProbe {
+        mailbox_id: e.mailbox_id.to_vec(),
+        envelope_id: envelope_id(&e.frame).to_vec(),
+        challenge: challenge.to_vec(),
+    });
+    let proof = ask_holder(net, peer, probe).await.and_then(|r| r.probe);
+    Some(Some(match proof {
+        // Online at this moment, so never "hardly ever online".
+        Some(p) if p.proof == storage_proof(&challenge, &e.frame) => {
+            u8::try_from(p.availability_level).unwrap_or(1).clamp(1, 3)
+        }
+        _ => 0,
+    }))
 }
 
 impl<S: Store> FlinkClient<S> {
@@ -189,6 +285,8 @@ impl<S: Store> FlinkClient<S> {
             blob_pow_bits: flink_mailbox::BLOB_POW_BITS,
             max_file_size: flink_types::limits::MAX_FILE_SIZE,
             unreachable: Arc::default(),
+            homes: Mutex::default(),
+            silent: Mutex::default(),
         })
     }
 
@@ -218,95 +316,182 @@ impl<S: Store> FlinkClient<S> {
         &self.net
     }
 
-    /// The holders of a mailbox: the nodes closest to its id in the DHT.
-    //TODO: weight by published availability level (holder_selection) once levels are in the DHT.
-    pub async fn holders_for(&self, mailbox_id: &[u8; 32]) -> Result<Vec<PeerId>, CoreError> {
+    /// The members closest to a mailbox id in the DHT: some of them hold the mailbox.
+    pub async fn neighbours(&self, mailbox_id: &[u8; 32]) -> Result<Vec<PeerId>, CoreError> {
         let own = self.net.peer_id();
         let peers = self.net.closest_peers(mailbox_id.to_vec()).await?;
         Ok(peers
             .into_iter()
             .filter(|p| *p != own)
-            .take(DEFAULT_COPIES)
+            .take(NEIGHBOURS)
             .collect())
     }
 
-    async fn mailbox_call(
+    /// Asks members at the same time. Once `enough` of them answered, the others get only
+    /// [`HOLDER_GRACE`]; who does not answer is left out for a while.
+    async fn gather<T: Send + 'static, F: Future<Output = Option<T>> + Send + 'static>(
         &self,
-        peer: PeerId,
-        request: pb::mailbox_request::Request,
-    ) -> Result<pb::MailboxResponse, CoreError> {
-        let bytes = encode_canonical(&pb::MailboxRequest {
-            request: Some(request),
-        });
-        let reply = self.net.request(peer, RpcKind::Mailbox, bytes).await?;
-        decode_limited::<pb::MailboxResponse>(&reply)
-            .map_err(|_| CoreError::Net("malformed holder reply".into()))
-    }
-
-    /// Creates our mailbox and contact-request mailbox at their holders and uploads token hashes.
-    /// Returns how many holders accepted each.
-    pub async fn register_mailboxes(&self, now: u64) -> Result<(usize, usize), CoreError> {
-        let mut counts = [0usize; 2];
-        for (slot, (owner, contact)) in [
-            (self.messenger.mailbox(), false),
-            (self.messenger.contact_mailbox(), true),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let create = owner.create_request(0, self.mailbox_pow_bits, contact);
-            for peer in self.holders_for(&owner.id()).await? {
-                let ok = match self
-                    .mailbox_call(peer, pb::mailbox_request::Request::Create(create.clone()))
-                    .await
-                {
-                    // Exists (3) is fine: we created it earlier.
-                    Ok(r) => r.status == STATUS_OK || r.status == 3,
-                    Err(e) => {
-                        tracing::debug!(event = "client.create_failed", error = %e);
-                        false
-                    }
-                };
-                if ok && let Some(c) = counts.get_mut(slot) {
-                    *c = c.saturating_add(1);
+        peers: &[PeerId],
+        enough: usize,
+        ask: impl Fn(NodeHandle, PeerId) -> F,
+    ) -> Vec<(PeerId, T)> {
+        let mut waiting: BTreeSet<PeerId> = {
+            let mut silent = lock(&self.silent);
+            silent.retain(|_, since| since.elapsed() < HOLDER_AGAIN);
+            let awake = peers.iter().filter(|p| !silent.contains_key(p));
+            awake.copied().collect()
+        };
+        let mut asked = JoinSet::new();
+        for peer in waiting.iter().copied() {
+            let answer = ask(self.net.clone(), peer);
+            asked.spawn(async move { (peer, answer.await) });
+        }
+        let mut answers = Vec::new();
+        let mut until = None;
+        while !asked.is_empty() {
+            if until.is_none() && answers.len() >= enough {
+                until = tokio::time::Instant::now().checked_add(HOLDER_GRACE);
+            }
+            let next = match until {
+                Some(end) => tokio::time::timeout_at(end, asked.join_next()).await,
+                None => Ok(asked.join_next().await),
+            };
+            match next {
+                Ok(Some(Ok((peer, Some(answer))))) => {
+                    waiting.remove(&peer);
+                    answers.push((peer, answer));
                 }
+                Ok(Some(_)) => {}
+                Ok(None) | Err(_) => break,
             }
         }
-        self.sync_tokens(now).await?;
-        let [a, b] = counts;
-        Ok((a, b))
+        let now = Instant::now();
+        lock(&self.silent).extend(waiting.into_iter().map(|p| (p, now)));
+        answers
+    }
+
+    /// Uploads the token hashes to those of `peers` that hold the mailbox, and returns them.
+    async fn send_tokens(
+        &self,
+        contact: bool,
+        peers: &[PeerId],
+        now: u64,
+    ) -> Result<Vec<PeerId>, CoreError> {
+        // Contact requests need no send token, so that mailbox gets only the watch token.
+        let add: Vec<Vec<u8>> = if contact {
+            Vec::new()
+        } else {
+            let hashes = self.messenger.mailbox_token_hashes().await?;
+            hashes.iter().map(|h| h.to_vec()).collect()
+        };
+        let watch = watch_hash(&self.owner(contact).watch_token()).to_vec();
+        let action = pb::mailbox_auth::Action::Tokens(pb::MailboxTokens {
+            add,
+            remove: Vec::new(),
+            watch,
+        });
+        let answers = self
+            .ask_as_owner(contact, peers, peers.len(), action, now)
+            .await?;
+        Ok(answers.into_iter().map(|(p, _)| p).collect())
+    }
+
+    /// A signed request to every one of `peers`; the answers of those who accepted it.
+    async fn ask_as_owner(
+        &self,
+        contact: bool,
+        peers: &[PeerId],
+        enough: usize,
+        action: pb::mailbox_auth::Action,
+        now: u64,
+    ) -> Result<Vec<(PeerId, pb::MailboxResponse)>, CoreError> {
+        let mut signed = HashMap::new();
+        for peer in peers {
+            let request = self
+                .owner(contact)
+                .auth_request(&peer.to_bytes(), action.clone(), now)
+                .map_err(flink_chat::ChatError::from)?;
+            signed.insert(*peer, request);
+        }
+        let mut answers = self
+            .gather(peers, enough, |net, peer| {
+                let request = signed.get(&peer).cloned();
+                async move {
+                    let request = pb::mailbox_request::Request::Auth(request?);
+                    ask_holder(&net, peer, request).await
+                }
+            })
+            .await;
+        answers.retain(|(_, r)| r.status == STATUS_OK);
+        Ok(answers)
+    }
+
+    /// Creates our mailbox and contact-request mailbox at up to [`MAX_COPIES`] members next to
+    /// their ids, and uploads token hashes. Members that already have it keep it, also when
+    /// closer ones have joined since. Returns how many hold each.
+    pub async fn register_mailboxes(&self, now: u64) -> Result<(usize, usize), CoreError> {
+        let own = self.register_mailbox(false, now).await?;
+        Ok((own, self.register_mailbox(true, now).await?))
+    }
+
+    async fn register_mailbox(&self, contact: bool, now: u64) -> Result<usize, CoreError> {
+        let id = self.owner(contact).id();
+        let near = self.neighbours(&id).await?;
+        // Whoever was silent before gets a new chance.
+        lock(&self.silent).retain(|p, _| !near.contains(p));
+        let mut homes = self.send_tokens(contact, &near, now).await?;
+        let mut others: Vec<PeerId> = near
+            .iter()
+            .copied()
+            .filter(|p| !homes.contains(p))
+            .collect();
+        let mut create = None;
+        while homes.len() < MAX_COPIES && !others.is_empty() {
+            let missing = MAX_COPIES.saturating_sub(homes.len()).min(others.len());
+            let asked: Vec<PeerId> = others.drain(..missing).collect();
+            let create = create.get_or_insert_with(|| {
+                let owner = self.owner(contact);
+                owner.create_request(0, self.mailbox_pow_bits, contact)
+            });
+            let accepted: Vec<PeerId> = self
+                .gather(&asked, asked.len(), |net, peer| {
+                    let request = pb::mailbox_request::Request::Create(create.clone());
+                    async move { ask_holder(&net, peer, request).await }
+                })
+                .await
+                .into_iter()
+                .filter(|(_, r)| r.status == STATUS_OK)
+                .map(|(p, _)| p)
+                .collect();
+            homes.extend(self.send_tokens(contact, &accepted, now).await?);
+        }
+        let count = homes.len();
+        let mut known = lock(&self.homes);
+        // Mail may still wait at earlier ones.
+        for old in known.remove(&id).unwrap_or_default() {
+            if homes.len() < NEIGHBOURS && !homes.contains(&old) {
+                homes.push(old);
+            }
+        }
+        known.insert(id, homes);
+        Ok(count)
+    }
+
+    /// The members that hold a mailbox of ours.
+    async fn homes(&self, contact: bool) -> Result<Vec<PeerId>, CoreError> {
+        let id = self.owner(contact).id();
+        let known = lock(&self.homes).get(&id).cloned().unwrap_or_default();
+        if known.is_empty() {
+            return self.neighbours(&id).await;
+        }
+        Ok(known)
     }
 
     /// Uploads the hashes of all send tokens we issued to the holders of our mailbox.
     pub async fn sync_tokens(&self, now: u64) -> Result<(), CoreError> {
-        let add: Vec<Vec<u8>> = self
-            .messenger
-            .mailbox_token_hashes()
-            .await?
-            .iter()
-            .map(|h| h.to_vec())
-            .collect();
-        // Contact requests need no send token, so that mailbox gets only the watch token.
-        for (owner, add) in [
-            (self.messenger.mailbox(), add),
-            (self.messenger.contact_mailbox(), Vec::new()),
-        ] {
-            for peer in self.holders_for(&owner.id()).await? {
-                let action = pb::mailbox_auth::Action::Tokens(pb::MailboxTokens {
-                    add: add.clone(),
-                    remove: Vec::new(),
-                    watch: watch_hash(&owner.watch_token()).to_vec(),
-                });
-                let req = owner
-                    .auth_request(&peer.to_bytes(), action, now)
-                    .map_err(flink_chat::ChatError::from)?;
-                if let Err(e) = self
-                    .mailbox_call(peer, pb::mailbox_request::Request::Auth(req))
-                    .await
-                {
-                    tracing::debug!(event = "client.tokens_failed", error = %e);
-                }
-            }
+        for contact in [false, true] {
+            let homes = self.homes(contact).await?;
+            self.send_tokens(contact, &homes, now).await?;
         }
         Ok(())
     }
@@ -320,17 +505,19 @@ impl<S: Store> FlinkClient<S> {
         Ok(())
     }
 
-    /// Publishes where this device can be reached, so contacts can deliver directly.
-    //TODO: publish external and relay circuit addresses once AutoNAT/relay are wired in (M10).
+    /// Publishes where this device can be reached, so contacts can deliver directly: addresses
+    /// that work from everywhere, those in the own network, and relays that introduce us. A
+    /// private device publishes none.
     pub async fn publish_presence(&self, now: u64) -> Result<(), CoreError> {
-        let addrs = self
-            .net
-            .listen_addrs()
-            .await?
-            .iter()
-            .take(8)
-            .map(flink_net::Multiaddr::to_vec)
-            .collect();
+        let addrs = if self.net.is_private() {
+            Vec::new()
+        } else {
+            let r = self.net.reach().await?;
+            let own = r.external.iter().take(3).chain(r.local.iter().take(8));
+            own.chain(r.circuits.iter().take(3))
+                .map(flink_net::Multiaddr::to_vec)
+                .collect()
+        };
         let record = pb::PresenceRecord {
             addrs,
             expires: now.saturating_add(PRESENCE_TTL_SECS),
@@ -560,23 +747,33 @@ impl<S: Store> FlinkClient<S> {
     /// Returns true when delivered directly.
     pub async fn deliver(&self, e: &OutgoingEnvelope) -> Result<bool, CoreError> {
         if !e.contact_request
+            && !self.net.is_private()
             && let Some(peer) = e.peer_id.as_deref().and_then(|p| p.parse::<PeerId>().ok())
             && self.try_direct(peer, &e.frame).await
         {
             return Ok(true);
         }
+        let mut levels = Vec::new();
         let mut stored = 0usize;
-        for peer in self.holders_for(&e.mailbox_id).await? {
-            match self
-                .mailbox_call(peer, pb::mailbox_request::Request::Put(e.frame.clone()))
-                .await
-            {
-                Ok(r) if r.status == STATUS_OK => stored = stored.saturating_add(1),
-                Ok(r) => tracing::debug!(event = "client.put_refused", status = r.status),
-                Err(err) => tracing::debug!(event = "client.put_failed", error = %err),
+        let envelope = Arc::new(e.clone());
+        for wave in self.neighbours(&e.mailbox_id).await?.chunks(DEFAULT_COPIES) {
+            let answers = self
+                .gather(wave, MIN_ONLINE_AT_SEND, |net, peer| {
+                    let envelope = envelope.clone();
+                    async move { store_at(&net, peer, &envelope).await }
+                })
+                .await;
+            let taken = answers.into_iter().filter_map(|(_, level)| level);
+            for level in taken {
+                stored = stored.saturating_add(1);
+                if level > 0 {
+                    levels.push(level);
+                }
+            }
+            if copies_suffice(&levels) {
+                break;
             }
         }
-        //TODO: post-put storage challenges as in the simulator (M5).
         if stored == 0 {
             return Err(CoreError::NotDelivered);
         }
@@ -831,29 +1028,16 @@ impl<S: Store> FlinkClient<S> {
         contact: bool,
         now: u64,
     ) -> Result<Vec<ChatEvent>, CoreError> {
-        let id = self.owner(contact).id();
-        let holders = self.holders_for(&id).await?;
-        // The same envelope comes from up to 5 holders; process each once.
+        // The same envelope comes from several holders; process each once.
         let mut frames: BTreeMap<[u8; 32], Vec<u8>> = BTreeMap::new();
-        for peer in &holders {
-            let action = pb::mailbox_auth::Action::Fetch(pb::MailboxFetch {
-                max_envelopes: FETCH_BATCH,
-            });
-            let req = self
-                .owner(contact)
-                .auth_request(&peer.to_bytes(), action, now)
-                .map_err(flink_chat::ChatError::from)?;
-            match self
-                .mailbox_call(*peer, pb::mailbox_request::Request::Auth(req))
-                .await
-            {
-                Ok(r) if r.status == STATUS_OK => {
-                    for f in r.envelopes {
-                        frames.entry(envelope_id(&f)).or_insert(f);
-                    }
-                }
-                Ok(r) => tracing::debug!(event = "client.fetch_refused", status = r.status),
-                Err(e) => tracing::debug!(event = "client.fetch_failed", error = %e),
+        let holders = self.homes(contact).await?;
+        let fetch = pb::mailbox_auth::Action::Fetch(pb::MailboxFetch {
+            max_envelopes: FETCH_BATCH,
+        });
+        let answers = self.ask_as_owner(contact, &holders, 1, fetch, now).await?;
+        for (_, r) in answers {
+            for f in r.envelopes {
+                frames.entry(envelope_id(&f)).or_insert(f);
             }
         }
         let mut events = Vec::new();
@@ -888,21 +1072,9 @@ impl<S: Store> FlinkClient<S> {
         }
         self.send_receipts(receipts).await;
         let ids: Vec<Vec<u8>> = frames.keys().map(|k| k.to_vec()).collect();
-        for peer in &holders {
-            let action = pb::mailbox_auth::Action::Delete(pb::MailboxDelete {
-                envelope_ids: ids.clone(),
-            });
-            let req = self
-                .owner(contact)
-                .auth_request(&peer.to_bytes(), action, now)
-                .map_err(flink_chat::ChatError::from)?;
-            if let Err(e) = self
-                .mailbox_call(*peer, pb::mailbox_request::Request::Auth(req))
-                .await
-            {
-                tracing::debug!(event = "client.delete_failed", error = %e);
-            }
-        }
+        let delete = pb::mailbox_auth::Action::Delete(pb::MailboxDelete { envelope_ids: ids });
+        self.ask_as_owner(contact, &holders, holders.len(), delete, now)
+            .await?;
         Ok(events)
     }
 }

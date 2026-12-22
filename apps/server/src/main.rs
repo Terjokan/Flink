@@ -27,7 +27,7 @@ Flink server: passes on messages and keeps them for people who are offline. It c
   --quota-mib N         space for waiting messages (default 512)
   --blob-quota-mib N    space for encrypted files, kept for 14 days at most (default 4096)
   --blob-dir DIR        keep files somewhere else
-  --relay               also relay connections for devices behind a router
+  --no-relay            do not introduce devices behind routers to each other
   --bootstrap ADDRESS   join the network of this server (may be given several times)
   --no-auto-update      do not load new versions (this server still passes them on to others)
   --publish-manifest F  publish a signed update manifest (needs 5 of the 9 pinned keys)
@@ -37,7 +37,8 @@ Flink server: passes on messages and keeps them for people who are offline. It c
   --version
 
 The default listen address is /ip4/0.0.0.0/tcp/4001. Open that port in the firewall, TCP for
-messages and UDP for calls, and at home forward both in the router. Then paste the printed address in Flink under
+messages and UDP for calls, and UDP 5001 (always 1000 more), which helps devices to connect
+directly. At home forward them in the router. Then paste the printed address in Flink under
 Settings > Connection.
 
 New versions are used only when 5 of the 9 key holders signed them. They are loaded into the
@@ -63,7 +64,7 @@ fn stop(message: &str) -> ! {
 
 fn parse(args: impl IntoIterator<Item = String>) -> Options {
     let mut o = Options {
-        relay: false,
+        relay: true,
         quota: flink_node::DEFAULT_NODE_QUOTA,
         blob_quota: 4 << 30,
         blob_dir: None,
@@ -83,7 +84,9 @@ fn parse(args: impl IntoIterator<Item = String>) -> Options {
                 .unwrap_or_else(|| stop(&format!("{a} needs a value")))
         };
         match a.as_str() {
+            // Is the default now; old start scripts still say it.
             "--relay" => o.relay = true,
+            "--no-relay" => o.relay = false,
             "--no-auto-update" => o.auto_update = false,
             "--quota-mib" => o.quota = mebibytes(&value()),
             "--blob-quota-mib" => o.blob_quota = mebibytes(&value()),

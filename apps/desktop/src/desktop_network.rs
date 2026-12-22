@@ -12,7 +12,10 @@ use std::time::Duration;
 
 use flink_chat::MAX_INVITE_SERVERS;
 use flink_mailbox::BlobHolderConfig;
-use flink_net::{Multiaddr, NetConfig, NodeHandle, PeerId, Protocol, RpcKind, identity};
+use flink_net::{
+    Door, Multiaddr, NetConfig, NodeHandle, PeerId, PortMapper, Protocol, Reach, RpcKind, identity,
+    quic_twin,
+};
 use flink_node::{FullNode, start_persistent_node};
 use flink_store::{SqlStore, Store, Table};
 use flink_types::{decode_limited, encode_canonical, limits::MAX_CALL_RELAYS, pb};
@@ -31,6 +34,17 @@ const CHECK_EVERY: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(6);
 /// Time for a relay ticket: a call waits for it.
 const TICKET_TIMEOUT: Duration = Duration::from_secs(2);
+/// QUIC lets routers be passed (D-087); after this time TCP is tried.
+const QUIC_TIMEOUT: Duration = Duration::from_secs(1);
+/// Relays asked to keep a place for this device.
+const PLACES: usize = 3;
+/// Members remembered as a way into the network when no server answers, and how many of them
+/// are tried at a time.
+const MAX_MEMBERS: usize = 32;
+const MEMBERS_TRIED: usize = 8;
+/// With fewer connections than this, remembered members are tried too, every so many checks.
+const ENOUGH_LINKS: usize = 3;
+const MEMBERS_EVERY: u32 = 12;
 /// Addresses kept at most (invites can add some).
 const MAX_SERVERS: usize = 32;
 
@@ -104,6 +118,16 @@ struct NetworkSettings {
     host_port: Option<u16>,
     /// Name or address under which people outside the home network reach it.
     public_host: String,
+    /// Other members that could be reached from everywhere, the last ones first.
+    members: Vec<Server>,
+}
+
+/// What the person allows; see the settings of the same names.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Sharing {
+    pub help: bool,
+    pub open_router: bool,
+    pub private: bool,
 }
 
 impl NetworkSettings {
@@ -119,6 +143,7 @@ impl NetworkSettings {
         if !self.public_host.is_empty() {
             lines.push(format!("public {}", self.public_host));
         }
+        lines.extend(self.members.iter().map(|(_, a)| format!("member {a}")));
         lines.join("\n")
     }
 
@@ -127,6 +152,7 @@ impl NetworkSettings {
         for (kind, value) in text.lines().filter_map(|l| l.split_once(' ')) {
             match kind {
                 "server" => out.servers.extend(parse_server(value)),
+                "member" => out.members.extend(parse_server(value)),
                 "host" => out.host_port = value.parse().ok(),
                 "public" if host_part(value).is_some() => value.clone_into(&mut out.public_host),
                 _ => {}
@@ -140,6 +166,9 @@ impl NetworkSettings {
 #[derive(Default)]
 struct Links {
     targets: Vec<Server>,
+    members: Vec<Server>,
+    /// Where the node inside the app can be reached.
+    helper: Reach,
     up: HashMap<PeerId, bool>,
     /// A server became reachable: mailboxes and prekeys must be published again (a restarted
     /// server has forgotten them).
@@ -161,6 +190,12 @@ pub async fn connect(net: &NodeHandle, (peer, addr): &Server) -> bool {
     let attempt = async {
         let _ = net.add_peer(*peer, addr.clone()).await;
         if net.handshake(*peer).await.is_ok() {
+            return true;
+        }
+        if let Some(quic) = quic_twin(addr)
+            && let Ok(Ok(())) = tokio::time::timeout(QUIC_TIMEOUT, net.dial(quic)).await
+            && net.handshake(*peer).await.is_ok()
+        {
             return true;
         }
         net.dial(addr.clone()).await.is_ok() && net.handshake(*peer).await.is_ok()
@@ -220,18 +255,130 @@ async fn connect_all(net: &NodeHandle, links: &SharedLinks, targets: Vec<Server>
     }
 }
 
+/// The servers, and members when there are few connections.
+fn to_connect(links: &SharedLinks, check: u32) -> Vec<Server> {
+    let Ok(l) = links.lock() else {
+        return Vec::new();
+    };
+    let is_up = |(p, _): &&Server| l.up.get(p) == Some(&true);
+    let few = l.up.values().filter(|up| **up).count() < ENOUGH_LINKS;
+    let more = if few && check.is_multiple_of(MEMBERS_EVERY) {
+        MEMBERS_TRIED
+    } else {
+        0
+    };
+    let tried = l.members.iter().filter(|m| !is_up(m)).take(more);
+    let mut all = l.targets.clone();
+    all.extend(l.members.iter().filter(is_up).chain(tried).cloned());
+    all
+}
+
 async fn keep_linked(net: NodeHandle, links: SharedLinks) {
+    let mut check = 0u32;
     loop {
-        let targets = links.lock().map(|l| l.targets.clone()).unwrap_or_default();
-        connect_all(&net, &links, targets).await;
+        connect_all(&net, &links, to_connect(&links, check)).await;
+        check = check.wrapping_add(1);
+        let relays = if net.is_private() {
+            Vec::new()
+        } else {
+            links.lock().map_or_else(
+                |_| Vec::new(),
+                |l| {
+                    let known = l.targets.iter().chain(&l.members);
+                    known
+                        .filter(|(p, _)| l.up.get(p) == Some(&true))
+                        .take(PLACES)
+                        .map(|(_, a)| a.clone())
+                        .collect()
+                },
+            )
+        };
+        let _ = net.reserve(relays).await;
         tokio::time::sleep(CHECK_EVERY).await;
     }
+}
+
+/// Connects the node inside the app with the others and passes on what the router opened.
+async fn keep_helping(
+    node: NodeHandle,
+    links: SharedLinks,
+    router: Option<Arc<PortMapper>>,
+    port: u16,
+) {
+    let mut opened: Vec<Multiaddr> = Vec::new();
+    let mut joined = false;
+    loop {
+        let known: Vec<Server> = links
+            .lock()
+            .map(|l| {
+                let members = l.members.iter().take(MEMBERS_TRIED);
+                l.targets.iter().chain(members).cloned().collect()
+            })
+            .unwrap_or_default();
+        let mut tasks = tokio::task::JoinSet::new();
+        for server in known.into_iter().filter(|(p, _)| *p != node.peer_id()) {
+            let node = node.clone();
+            tasks.spawn(async move { connect(&node, &server).await });
+        }
+        if tasks.join_all().await.contains(&true) && !joined {
+            joined = node.bootstrap().await.is_ok();
+        }
+        let now = outside(router.as_deref(), port);
+        for gone in opened.iter().filter(|a| !now.contains(a)) {
+            node.set_external(gone.clone(), false).await;
+        }
+        for new in now.iter().filter(|a| !opened.contains(a)) {
+            node.set_external(new.clone(), true).await;
+        }
+        opened = now;
+        if let (Ok(reach), Ok(mut l)) = (node.reach().await, links.lock()) {
+            l.helper = reach;
+        }
+        tokio::time::sleep(CHECK_EVERY).await;
+    }
+}
+
+/// The addresses at the router for a node with this TCP port.
+fn outside(router: Option<&PortMapper>, port: u16) -> Vec<Multiaddr> {
+    let tcp = Multiaddr::empty()
+        .with(Protocol::Ip4(Ipv4Addr::UNSPECIFIED))
+        .with(Protocol::Tcp(port));
+    [Some(tcp.clone()), quic_twin(&tcp)]
+        .into_iter()
+        .flatten()
+        .filter_map(|a| {
+            let (ip, port) = router?.outside(door(&a)?)?;
+            Some(at(&a, ip, port))
+        })
+        .collect()
+}
+
+fn door(a: &Multiaddr) -> Option<Door> {
+    a.iter().find_map(|p| match p {
+        Protocol::Tcp(port) => Some(Door::Tcp(port)),
+        Protocol::Udp(port) => Some(Door::Udp(port)),
+        _ => None,
+    })
+}
+
+/// The same kind of address with another host and port.
+fn at(a: &Multiaddr, ip: Ipv4Addr, port: u16) -> Multiaddr {
+    a.iter()
+        .map(|p| match p {
+            Protocol::Ip4(_) => Protocol::Ip4(ip),
+            Protocol::Tcp(_) => Protocol::Tcp(port),
+            Protocol::Udp(_) => Protocol::Udp(port),
+            p => p,
+        })
+        .collect()
 }
 
 /// The server inside the app. It keeps running while the app is locked.
 pub struct Hosted {
     node: FullNode,
     port: u16,
+    /// Keeps it connected, and its doors at the router open, also while the app is locked.
+    helping: Option<tokio::task::JoinHandle<()>>,
 }
 
 pub struct Network {
@@ -242,11 +389,18 @@ pub struct Network {
     hosted: Option<Hosted>,
     links: SharedLinks,
     task: tokio::task::JoinHandle<()>,
+    router: Option<Arc<PortMapper>>,
+    /// The own doors at the router, as told to the network node.
+    opened: Vec<Multiaddr>,
+    sharing: Sharing,
     was_online: bool,
 }
 
 impl Drop for Hosted {
     fn drop(&mut self) {
+        if let Some(t) = &self.helping {
+            t.abort();
+        }
         let handle = self.node.handle.clone();
         tokio::spawn(async move { handle.shutdown().await });
     }
@@ -288,7 +442,10 @@ async fn start_hosted(
         let listen = format!("/ip4/0.0.0.0/tcp/{port}")
             .parse()
             .map_err(|_| UiError::Failed)?;
-        let config = NetConfig::new(key.clone(), vec![listen]);
+        let mut config = NetConfig::new(key.clone(), vec![listen]);
+        // Joins the table of members once it can be reached from outside.
+        config.dht_server = false;
+        config.volunteer = true;
         let blobs = BlobHolderConfig::new(HOST_BLOB_QUOTA);
         let dir = data.join("host");
         match start_persistent_node(
@@ -300,7 +457,13 @@ async fn start_hosted(
         )
         .await
         {
-            Ok(node) => return Ok(Hosted { node, port }),
+            Ok(node) => {
+                return Ok(Hosted {
+                    node,
+                    port,
+                    helping: None,
+                });
+            }
             Err(e) => tracing::warn!(event = "desktop.host_port_failed", port, error = %e),
         }
     }
@@ -336,8 +499,15 @@ impl Network {
             hosted,
             links,
             task,
+            router: None,
+            opened: Vec::new(),
+            sharing: Sharing::default(),
             was_online: false,
         };
+        if let Some(h) = &this.hosted {
+            h.node.handle.serve(this.is_hosting()).await;
+        }
+        this.help();
         this.relink();
         this.wait_online(patience).await;
         this
@@ -348,8 +518,129 @@ impl Network {
         self.hosted.take()
     }
 
+    /// Whether the person offers their computer to friends as a server. Without that, the node
+    /// inside the app only helps.
+    fn is_hosting(&self) -> bool {
+        self.settings.host_port.is_some() && self.hosted.is_some()
+    }
+
+    /// Starts again whatever keeps the node inside the app connected.
+    fn help(&mut self) {
+        if let Some(h) = &mut self.hosted {
+            if let Some(t) = h.helping.take() {
+                t.abort();
+            }
+            let (node, router) = (h.node.handle.clone(), self.router.clone());
+            let task = keep_helping(node, self.links.clone(), router, h.port);
+            h.helping = Some(tokio::spawn(task));
+        } else if let Ok(mut l) = self.links.lock() {
+            l.helper = Reach::default();
+        }
+    }
+
+    /// Applies the settings, also when they changed while running.
+    pub async fn share(&mut self, store: &SqlStore, data: &Path, wanted: Sharing) {
+        self.net.set_private(wanted.private);
+        if self.sharing == wanted {
+            return;
+        }
+        self.sharing = wanted;
+        if wanted.help && self.hosted.is_none() {
+            self.hosted = start_hosted(store, data, None).await.ok();
+        } else if !wanted.help
+            && !self.is_hosting()
+            && let Some(h) = self.hosted.take()
+        {
+            h.node.handle.shutdown().await;
+        }
+        self.open_router().await;
+    }
+
+    async fn open_router(&mut self) {
+        // The old doors close before new ones are asked for.
+        if let Some(t) = self.hosted.as_mut().and_then(|h| h.helping.take()) {
+            t.abort();
+        }
+        self.router = None;
+        if self.sharing.open_router {
+            let mut doors: Vec<Door> = Vec::new();
+            if let Some(h) = &self.hosted {
+                // TCP and QUIC of the node, and the call relay.
+                doors.extend([Door::Tcp(h.port), Door::Udp(h.port)]);
+                doors.extend(h.port.checked_add(1000).map(Door::Udp));
+            }
+            if !self.sharing.private {
+                let own = self.net.listen_addrs().await.unwrap_or_default();
+                for d in own.iter().filter_map(door) {
+                    if !doors.contains(&d) {
+                        doors.push(d);
+                    }
+                }
+            }
+            self.router = Some(Arc::new(PortMapper::start(doors)));
+        }
+        self.help();
+    }
+
+    /// Tells the network node about its doors at the router, and remembers members for the time
+    /// when no server answers.
+    pub async fn look_around(&mut self, store: &SqlStore) {
+        let own = self.net.listen_addrs().await.unwrap_or_default();
+        let mut now: Vec<Multiaddr> = Vec::new();
+        for a in &own {
+            let found = door(a).and_then(|d| self.router.as_ref()?.outside(d));
+            if let (Some((ip, port)), Some(Protocol::Ip4(_)), false) =
+                (found, a.iter().next(), self.sharing.private)
+            {
+                let a = at(a, ip, port);
+                if !now.contains(&a) {
+                    now.push(a);
+                }
+            }
+        }
+        for gone in self.opened.iter().filter(|a| !now.contains(a)) {
+            self.net.set_external(gone.clone(), false).await;
+        }
+        for new in now.iter().filter(|a| !self.opened.contains(a)) {
+            self.net.set_external(new.clone(), true).await;
+        }
+        self.opened = now;
+
+        let helper = self.hosted.as_ref().map(|h| h.node.handle.peer_id());
+        let mut members = self.net.members().await;
+        members.retain(|(p, _)| {
+            Some(*p) != helper && !self.settings.servers.iter().any(|(s, _)| s == p)
+        });
+        for old in &self.settings.members {
+            if !members.iter().any(|(p, _)| *p == old.0) {
+                members.push(old.clone());
+            }
+        }
+        members.truncate(MAX_MEMBERS);
+        // The order alone is no reason to write.
+        let same = members.len() == self.settings.members.len()
+            && members.iter().all(|m| self.settings.members.contains(m));
+        if !same {
+            self.settings.members.clone_from(&members);
+            if let Ok(mut l) = self.links.lock() {
+                l.members = members;
+            }
+            if self.save(store).await.is_err() {
+                tracing::warn!(event = "desktop.members_not_saved");
+            }
+        }
+    }
+
+    /// Where contacts find this device; it is published again when this changes.
+    pub async fn reach(&self) -> Reach {
+        if self.net.is_private() {
+            return Reach::default();
+        }
+        self.net.reach().await.unwrap_or_default()
+    }
+
     fn hosted_target(&self) -> Option<Server> {
-        let h = self.hosted.as_ref()?;
+        let h = self.hosted.as_ref().filter(|_| self.is_hosting())?;
         let addr = Multiaddr::empty()
             .with(Protocol::Ip4(Ipv4Addr::LOCALHOST))
             .with(Protocol::Tcp(h.port))
@@ -366,8 +657,10 @@ impl Network {
             .chain(self.settings.servers.iter().cloned())
             .collect();
         if let Ok(mut l) = self.links.lock() {
-            l.up.retain(|p, _| targets.iter().any(|(t, _)| t == p));
+            let members = &self.settings.members;
+            l.up.retain(|p, _| targets.iter().chain(members).any(|(t, _)| t == p));
             l.targets = targets;
+            l.members.clone_from(members);
         }
         self.task.abort();
         self.task = tokio::spawn(keep_linked(self.net.clone(), self.links.clone()));
@@ -510,9 +803,12 @@ impl Network {
 
     pub async fn host_start(&mut self, store: &SqlStore, data: &Path) -> Result<(), UiError> {
         if self.hosted.is_none() {
-            let hosted = start_hosted(store, data, self.settings.host_port).await?;
-            self.settings.host_port = Some(hosted.port);
-            self.hosted = Some(hosted);
+            self.hosted = Some(start_hosted(store, data, self.settings.host_port).await?);
+            self.open_router().await;
+        }
+        if let Some(h) = self.hosted.as_ref().filter(|_| !self.is_hosting()) {
+            h.node.handle.serve(true).await;
+            self.settings.host_port = Some(h.port);
             self.save(store).await?;
             self.relink();
         }
@@ -521,10 +817,16 @@ impl Network {
     }
 
     pub async fn host_stop(&mut self, store: &SqlStore) -> Result<(), UiError> {
-        if let Some(h) = self.hosted.take() {
-            h.node.handle.shutdown().await;
-        }
         self.settings.host_port = None;
+        if self.sharing.help {
+            // Goes on as a helper.
+            if let Some(h) = &self.hosted {
+                h.node.handle.serve(false).await;
+            }
+        } else if let Some(h) = self.hosted.take() {
+            h.node.handle.shutdown().await;
+            self.open_router().await;
+        }
         self.relink();
         self.save(store).await
     }
@@ -544,18 +846,26 @@ impl Network {
         let Some(h) = self.hosted.as_ref() else {
             return Vec::new();
         };
+        let hosting = self.is_hosting();
+        // Whoever hides their address does not hand it out, unless they host on purpose.
+        if !hosting && self.sharing.private {
+            return Vec::new();
+        }
+        let id = Protocol::P2p(h.node.handle.peer_id());
         let public = host_part(&self.settings.public_host);
         let lan = lan_ip().map(Protocol::Ip4);
-        public
-            .into_iter()
-            .chain(lan)
-            .map(|host| {
-                Multiaddr::empty()
-                    .with(host)
-                    .with(Protocol::Tcp(h.port))
-                    .with(Protocol::P2p(h.node.handle.peer_id()))
-            })
-            .collect()
+        let typed = public.into_iter().chain(lan).filter(|_| hosting);
+        let mut all: Vec<Multiaddr> = typed
+            .map(|host| Multiaddr::empty().with(host).with(Protocol::Tcp(h.port)))
+            .collect();
+        // What the router opened or others confirmed. QUIC follows from TCP.
+        let found = self.links.lock().map(|l| l.helper.external.clone());
+        for a in found.unwrap_or_default() {
+            if matches!(door(&a), Some(Door::Tcp(_))) && !all.contains(&a) {
+                all.push(a);
+            }
+        }
+        all.into_iter().map(|a| a.with(id.clone())).collect()
     }
 
     /// Servers to put into an invite: our own first, then the ones we use. Loopback addresses
@@ -566,6 +876,7 @@ impl Network {
             .into_iter()
             .chain(self.settings.servers.iter().map(|(_, a)| a.clone()))
             .chain(self.fixed.iter().map(|(_, a)| a.clone()))
+            .chain(self.settings.members.iter().map(|(_, a)| a.clone()))
             .collect();
         let remote: Vec<&Multiaddr> = all.iter().filter(|a| !is_loopback(a)).collect();
         let chosen = if remote.is_empty() {
@@ -606,7 +917,14 @@ impl Network {
         json!({
             "online": self.is_online(),
             "servers": servers,
-            "hosting": self.hosted.is_some(),
+            "hosting": self.is_hosting(),
+            // "off", "home" (nobody outside can reach this computer) or "member".
+            "helping": match (&self.hosted, self.links.lock()) {
+                (Some(_), Ok(l)) if !l.helper.external.is_empty() => "member",
+                (Some(_), _) => "home",
+                (None, _) => "off",
+            },
+            "members": self.settings.members.len(),
             "hostPort": self.hosted.as_ref().map(|h| h.port),
             "hostAddresses": addresses,
             "publicHost": self.settings.public_host,
@@ -656,6 +974,7 @@ mod tests {
             servers: vec![parse_server(&format!("/ip4/192.0.2.1/tcp/4001/p2p/{id}")).unwrap()],
             host_port: Some(4002),
             public_host: "chat.example.org".into(),
+            members: vec![parse_server(&format!("/ip4/192.0.2.9/tcp/4001/p2p/{id}")).unwrap()],
         };
         assert_eq!(NetworkSettings::from_text(&s.to_text()), s);
         assert_eq!(

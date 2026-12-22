@@ -255,9 +255,12 @@ impl Flink {
                 icon_label(l, "copy-link", Some("copy"), t("action.copy_link"), Kind::Primary)
                     .on_click(cx.listener(move |app, _, _, cx| app.copy(link.clone(), cx))),
             )
-            .when(self.network.hosting && self.network.public_host.is_empty(), |d| {
-                d.child(hint(l, t("invite.home_only")))
-            })
+            .when(
+                self.network.hosting
+                    && self.network.public_host.is_empty()
+                    && self.network.helping != "member",
+                |d| d.child(hint(l, t("invite.home_only"))),
+            )
             .child(fold)
             .children(qr.map(|(width, dark)| {
                 #[allow(clippy::cast_precision_loss)]

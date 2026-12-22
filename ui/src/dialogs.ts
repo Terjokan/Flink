@@ -41,7 +41,7 @@ export function inviteBox(app: App): HTMLElement {
       .then((code) => qrPlace.replaceChildren(drawQr(code, t("invite.qr_label"))))
       .catch((e: unknown) => app.fail(e));
   });
-  const reach = network?.hosting && !network.publicHost ? h("p", { attrs: { class: "hint" } }, t("invite.home_only")) : null;
+  const reach = network?.hosting && !network.publicHost && network.helping !== "member" ? h("p", { attrs: { class: "hint" } }, t("invite.home_only")) : null;
   return h(
     "div",
     { attrs: { class: "stack" } },

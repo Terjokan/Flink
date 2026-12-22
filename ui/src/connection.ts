@@ -79,7 +79,18 @@ function hostCard(app: App, n: NetworkStatus): HTMLElement {
   return card;
 }
 
-export function connectionPanel(app: App): HTMLElement {
+function helpCard(n: NetworkStatus, switches: HTMLElement[]): HTMLElement {
+  return h(
+    "section",
+    { attrs: { class: "card" } },
+    h("h2", null, icon("users"), t("net.help_title")),
+    h("p", null, t(`net.help_${n.helping}`)),
+    h("p", { attrs: { class: "hint" } }, t("net.help_known", { n: n.members })),
+    ...switches,
+  );
+}
+
+export function connectionPanel(app: App, helpSwitches: HTMLElement[]): HTMLElement {
   const n = app.data.network;
   if (!n) return h("div", { attrs: { class: "stack" } }, h("p", { attrs: { class: "callout" } }, t("net.web_text")));
   const remove = async (id: string): Promise<void> => {
@@ -100,6 +111,7 @@ export function connectionPanel(app: App): HTMLElement {
       h("p", { attrs: { class: "hint" } }, n.online ? t("net.online_text") : n.servers.length ? t("net.retrying") : t("net.offline_text")),
     ),
     // A phone sleeps and changes its address: it cannot be a server.
+    app.status.platform === "android" ? "" : helpCard(n, helpSwitches),
     app.status.platform === "android" ? "" : hostCard(app, n),
     h(
       "section",

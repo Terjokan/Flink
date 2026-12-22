@@ -19,6 +19,18 @@ async fn node(
     mpsc::Receiver<flink_net::InboundRequest>,
     Multiaddr,
 ) {
+    node_with(version, relay, false).await
+}
+
+async fn node_with(
+    version: u16,
+    relay: bool,
+    private: bool,
+) -> (
+    NodeHandle,
+    mpsc::Receiver<flink_net::InboundRequest>,
+    Multiaddr,
+) {
     let mut cfg = NetConfig::new(
         identity::Keypair::generate_ed25519(),
         vec!["/ip4/127.0.0.1/tcp/0".parse().unwrap()],
@@ -27,6 +39,7 @@ async fn node(
     cfg.max_peers_per_ip_range = 1000; // every test node is on 127.0.0.1
     cfg.policy = VersionPolicy::new(version);
     cfg.relay_server = relay;
+    cfg.private = private;
     let (h, rx) = start_node(cfg).await.unwrap();
     let addr = loop {
         if let Some(a) = h.listen_addrs().await.unwrap().into_iter().next() {
@@ -171,9 +184,10 @@ async fn request_without_session_is_dropped() {
 async fn reach_peer_through_circuit_relay() {
     let (relay, rx_r, relay_addr) = node(1, true).await;
     spawn_echo(rx_r);
-    let (behind, rx_b, _) = node(1, false).await;
+    // Private devices never connect directly, so everything stays on the relay.
+    let (behind, rx_b, _) = node_with(1, false, true).await;
     spawn_echo(rx_b);
-    let (client, rx_c, _) = node(1, false).await;
+    let (client, rx_c, _) = node_with(1, false, true).await;
     spawn_echo(rx_c);
     behind.dial(relay_addr.clone()).await.unwrap();
     let relay_p2p = relay_addr
@@ -232,4 +246,92 @@ fn bootstrap_from_manifest() {
     let peers = flink_net::bootstrap_peers(&m);
     assert_eq!(peers.len(), 1);
     assert_eq!(peers[0].0, p);
+}
+
+/// Two devices that know only a relay end up with a direct connection, and the one over the
+/// relay is closed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn relay_introduces_then_direct() {
+    use libp2p::multiaddr::Protocol;
+    let (relay, _rx_r, relay_addr) = node(1, true).await;
+    let relay_quic = "/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap();
+    relay.listen(relay_quic).await.unwrap();
+    let quic = |a: &Multiaddr| a.iter().any(|p| p == Protocol::QuicV1);
+    let mut devices = Vec::new();
+    for _ in 0..2 {
+        let (h, rx, _) = node(1, false).await;
+        spawn_echo(rx);
+        h.listen("/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap())
+            .await
+            .unwrap();
+        devices.push(h);
+    }
+    sleep(Duration::from_millis(300)).await;
+    let relay_quic = relay.listen_addrs().await.unwrap();
+    let relay_quic = relay_quic.into_iter().find(quic).unwrap();
+    for h in &devices {
+        h.dial(relay_quic.clone()).await.unwrap();
+        h.handshake(relay.peer_id()).await.unwrap();
+    }
+    let (behind, client) = (&devices[0], &devices[1]);
+    let place = relay_addr.with(Protocol::P2p(relay.peer_id()));
+    behind.reserve(vec![place]).await.unwrap();
+    let mut circuits = Vec::new();
+    for _ in 0..100 {
+        circuits = behind.reach().await.unwrap().circuits;
+        if !circuits.is_empty() {
+            break;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+    let circuit = circuits.pop().expect("no relay reservation");
+    assert!(!client.is_direct(behind.peer_id()).await);
+    let target = circuit.with(Protocol::P2p(behind.peer_id()));
+    client.dial(target).await.unwrap();
+    assert!(
+        client
+            .direct(behind.peer_id(), Duration::from_secs(15))
+            .await
+    );
+    let answer = client.request(behind.peer_id(), RpcKind::Direct, b"direct".to_vec());
+    let answer = timeout(Duration::from_secs(10), answer).await.unwrap();
+    assert_eq!(answer.unwrap(), b"echo:direct");
+}
+
+/// An app joins the table of members only while it can be reached from outside.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn helper_becomes_a_member() {
+    let (server, _rx, addr) = node(1, true).await;
+    let mut cfg = NetConfig::new(
+        identity::Keypair::generate_ed25519(),
+        vec!["/ip4/127.0.0.1/tcp/0".parse().unwrap()],
+    );
+    cfg.pow_bits = BITS;
+    cfg.dht_server = false;
+    cfg.volunteer = true;
+    let (helper, _rx) = start_node(cfg).await.unwrap();
+    helper.dial(addr).await.unwrap();
+    helper.handshake(server.peer_id()).await.unwrap();
+    sleep(Duration::from_millis(500)).await;
+    let is_member = async |want: bool| {
+        for _ in 0..100 {
+            let near = server.closest_peers(vec![1; 32]).await.unwrap_or_default();
+            if near.contains(&helper.peer_id()) == want {
+                return true;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+        false
+    };
+    let near = server.closest_peers(vec![1; 32]).await.unwrap_or_default();
+    assert!(!near.contains(&helper.peer_id()));
+    let outside: Multiaddr = "/ip4/11.0.0.1/tcp/4001".parse().unwrap();
+    helper.set_external(outside.clone(), true).await;
+    assert!(is_member(true).await, "did not join");
+    let members = server.members().await;
+    assert!(members.iter().any(
+        |(p, a)| *p == helper.peer_id() && a.to_string().starts_with("/ip4/11.0.0.1/tcp/4001")
+    ));
+    helper.set_external(outside, false).await;
+    assert!(is_member(false).await, "did not leave");
 }

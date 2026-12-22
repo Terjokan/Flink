@@ -85,6 +85,9 @@ pub struct Network {
     pub host_port: Option<u16>,
     pub host_addresses: Vec<String>,
     pub public_host: String,
+    /// "off", "home" (nobody outside can reach this computer) or "member".
+    pub helping: String,
+    pub members: usize,
 }
 
 #[derive(Deserialize, Default, Clone)]

@@ -223,6 +223,22 @@ impl Flink {
             (_, false) => "net.retrying",
             _ => "net.offline_text",
         };
+        let state = match n.helping.as_str() {
+            "member" => "net.help_member",
+            "home" => "net.help_home",
+            _ => "net.help_off",
+        };
+        let help = card(l)
+            .child(card_title(l, "users", "net.help_title"))
+            .child(
+                row()
+                    .gap_2()
+                    .child(state_dot(l, n.helping == "member"))
+                    .child(div().flex_1().min_w_0().text_sm().child(t(state))),
+            )
+            .child(hint(l, tf("net.help_known", &[("n", &n.members.to_string())])))
+            .child(self.on_off("help_network", "net.help_on", Some("net.help_hint"), cx))
+            .child(self.on_off("open_router", "net.router_on", Some("net.router_hint"), cx));
         let mut host = card(l)
             .child(card_title(l, "laptop", "net.host_title"))
             .child(hint(l, t("net.host_text")));
@@ -335,6 +351,7 @@ impl Flink {
                 )
                 .child(hint(l, t(note))),
         )
+        .child(help)
         .child(host)
         .child(
             card(l)
@@ -378,6 +395,12 @@ impl Flink {
                 .gap_5()
                 .child(strong(t("privacy.who")))
                 .child(self.on_off("requests", "privacy.requests", Some("privacy.requests_hint"), cx))
+                .child(self.on_off(
+                    "hide_my_ip",
+                    "settings.hide_my_ip",
+                    Some("settings.hide_my_ip_hint"),
+                    cx,
+                ))
                 .child(
                     row()
                         .w_full()

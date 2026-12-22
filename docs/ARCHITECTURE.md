@@ -50,7 +50,8 @@ All node types are the same `flink-net` node with different `NetConfig` flags.
 |---|---|---|---|
 | Light client | desktop app (`dht_server = false`), `flink-cli` | client mode, never in routing tables (D-034) | direct deliveries; blob `get` / `index` from its own store |
 | Full node | `flink-server`, or the desktop app when hosting is on (D-061) | server mode | mailboxes (`MailboxHolder`) and blobs (`BlobHolder`), both on disk |
-| Relay | `flink-server --relay` | server mode | as a full node, plus the libp2p relay server; listen addresses are treated as external |
+| Server | `flink-server` | server mode | as a full node, plus the libp2p relay server; listen addresses are treated as external |
+| Helper | every desktop app unless switched off (D-088) | client mode until it can be reached from outside, then server mode | as a server |
 | Registry node | `start_registry_node` in `flink-node` (no CLI flag) | server mode | `RpcKind::Registry` requests |
 
 The browser would be a light client, but it has no network stack yet (OQ-027). Its libp2p
@@ -145,8 +146,8 @@ Registry; the numbers are stored and never reused).
    other devices.
 4. The message is stored in the local history (`Table::Messages`).
 5. For each envelope, `deliver` tries direct delivery to the device's peer id (presence record,
-   dial, handshake, `RpcKind::Direct`). If that fails, it looks up the 5 DHT servers closest to
-   the mailbox id and sends a mailbox `put` to each. If no holder stores it, it goes into the
+   dial or hole punching (D-087), handshake, `RpcKind::Direct`). If that fails, it asks the 20 members closest to
+   the mailbox id in groups of five until enough proved to have a copy (D-088). If no holder stores it, it goes into the
    outbox, the message is marked as waiting, and the background loop tries again (D-068).
 6. The answer `{ id }` returns through the oneshot channel and IPC to the UI.
 7. On the recipient's desktop, the 250 ms tick processes direct frames, and every 2 s the
@@ -162,11 +163,11 @@ Registry; the numbers are stored and never reused).
 | Group calls not in the UI | OQ-032 |
 | Registry storage in memory only | OQ-015 |
 | Call key is a random secret, not derived from the session (deviation) | OQ-034, D-054 |
-| Holder weighting and storage challenges only in the simulator | OQ-013 |
 | Device list not published in the registry | OQ-019 |
 | No delivery receipts sent | OQ-040 |
 | Mailbox secrets not rotated (tokens are renewed) | OQ-041 |
-| Mailbox repair not in the client | OQ-042 |
+| Stored envelopes are not copied again when holders vanish | OQ-042 |
+| Members see the addresses of those who send and fetch | OQ-068 |
 | Device linking has no transport or UI | OQ-043 |
 | Registry not wired into the apps or node binary | OQ-044 |
-| Group member changes without UI; presence without relay addresses | OQ-045 |
+| Group member changes without UI | OQ-045 |

@@ -2980,6 +2980,7 @@ dependencies = [
  "flink-crypto",
  "flink-types",
  "futures",
+ "igd-next",
  "libp2p",
  "libp2p-connection-limits",
  "prost",

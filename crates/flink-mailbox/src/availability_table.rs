@@ -23,9 +23,35 @@ impl Default for AvailabilityTable {
 }
 
 impl AvailabilityTable {
+    /// For keeping it over a restart: one byte per hour of the week (255: not seen yet).
+    pub fn to_bytes(&self) -> Vec<u8> {
+        self.buckets
+            .iter()
+            .zip(&self.seen)
+            .map(|(b, seen)| if *seen { percent(*b) } else { u8::MAX })
+            .collect()
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let bytes: &[u8; BUCKETS] = bytes.try_into().ok()?;
+        Some(Self {
+            buckets: bytes.map(|b| if b > 100 { 0.0 } else { f64::from(b) / 100.0 }),
+            seen: bytes.map(|b| b <= 100),
+        })
+    }
+
     pub fn mean(&self) -> f64 {
         self.buckets.iter().sum::<f64>() / 168.0
     }
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "clamped to 0..=100"
+)]
+fn percent(fraction: f64) -> u8 {
+    (fraction * 100.0).round().clamp(0.0, 100.0) as u8
 }
 
 /// Coarse level from an online fraction.
@@ -64,6 +90,7 @@ impl AvailabilityModel for AvailabilityTable {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -79,5 +106,11 @@ mod tests {
         assert!(t.online_probability(10) > 0.8);
         assert!(t.online_probability(3) < 0.05);
         assert_eq!(t.level(), 1);
+        let again = AvailabilityTable::from_bytes(&t.to_bytes()).unwrap();
+        assert_eq!(again.level(), 1);
+        assert_eq!(again.to_bytes(), t.to_bytes());
+        let new = AvailabilityTable::from_bytes(&AvailabilityTable::default().to_bytes()).unwrap();
+        assert_eq!(new.seen, [false; BUCKETS]);
+        assert!(AvailabilityTable::from_bytes(&[0; 7]).is_none());
     }
 }

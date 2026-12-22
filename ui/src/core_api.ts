@@ -70,6 +70,9 @@ export interface NetworkStatus {
   hostPort: number | null;
   hostAddresses: string[];
   publicHost: string;
+  // "home": ready, but nobody outside can reach this computer.
+  helping: "off" | "home" | "member";
+  members: number;
 }
 
 export interface FileInfo {

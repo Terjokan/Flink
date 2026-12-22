@@ -18,10 +18,11 @@ mod ip_range_limiter;
 mod net_config;
 mod net_error;
 mod peer_rate_limiter;
+mod port_mapper;
 
 pub use bootstrap::bootstrap_peers;
 pub use flink_behaviour::FlinkBehaviour;
-pub use flink_node::{InboundRequest, NodeHandle, start_node};
+pub use flink_node::{InboundRequest, NodeHandle, Reach, quic_twin, start_node};
 pub use frame_codec::{FrameCodec, RpcFrame, RpcKind};
 pub use ip_range_limiter::IpRangeLimiter;
 pub use libp2p::multiaddr::Protocol;
@@ -29,3 +30,4 @@ pub use libp2p::{Multiaddr, PeerId, identity};
 pub use net_config::NetConfig;
 pub use net_error::NetError;
 pub use peer_rate_limiter::PeerRateLimiter;
+pub use port_mapper::{Door, PortMapper};

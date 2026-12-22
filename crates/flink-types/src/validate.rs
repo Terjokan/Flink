@@ -737,7 +737,7 @@ impl Validate for pb::DirectAck {
 impl Validate for pb::PresenceRecord {
     const MAX_ENCODED: usize = 4096;
     fn validate(&self) -> Result<(), WireError> {
-        max_len("addrs", self.addrs.len(), 8)?;
+        max_len("addrs", self.addrs.len(), 16)?;
         for a in &self.addrs {
             max_len("addr", a.len(), 256)?;
         }

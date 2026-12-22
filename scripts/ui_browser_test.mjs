@@ -179,10 +179,10 @@ async function run() {
     });
     check("settings are split into sections", async () => {
       await b.page.getByRole("button", { name: "Einstellungen" }).click();
-      assert.equal(await b.page.getByLabel("Meine IP-Adresse bei Anrufen verbergen").isVisible(), false);
+      assert.equal(await b.page.getByLabel("Meine IP-Adresse vor Kontakten verbergen").isVisible(), false);
       await b.page.getByRole("button", { name: "Privatsphäre" }).click();
-      await b.page.getByLabel("Meine IP-Adresse bei Anrufen verbergen").waitFor();
-      assert.equal(await b.page.getByLabel("Meine IP-Adresse bei Anrufen verbergen").isVisible(), true);
+      await b.page.getByLabel("Meine IP-Adresse vor Kontakten verbergen").waitFor();
+      assert.equal(await b.page.getByLabel("Meine IP-Adresse vor Kontakten verbergen").isVisible(), true);
     });
     check("keyboard only: Tab reaches every control, all have names", async () => {
       const unnamed = await b.page.evaluate(() =>

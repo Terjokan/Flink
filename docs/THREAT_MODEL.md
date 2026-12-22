@@ -50,12 +50,12 @@ a recipient who copies or screenshots content, and physical attacks on running d
 - Holders need a send token (only its BLAKE3 hash is uploaded) to accept an envelope; fetch
   and delete need a mailbox-key signature; quotas, TTL (14 days), size caps and per-peer rate
   limits bound what one peer can cost.
-- Five holders per mailbox (up to nine), chosen from availability levels and probes, never
-  from claims alone. The simulator (docs/SIMULATION_RESULTS.md) measures delivery with 5 %
+- Five to nine holders per message (D-088). Each has to prove right after storing that it has the
+  envelope; one that cannot does not count. Its claimed online level only decides how many more
+  copies are made, never fewer than five while enough members exist. The simulator (docs/SIMULATION_RESULTS.md) measures delivery with 5 %
   and 20 % malicious holders.
 - DHT node ids need a proof of work; routing entries per IP range are limited.
-- Limit: holder weighting, the outbox with retries and storage challenges exist in the
-  simulator; of these the client has only the outbox (D-068, OQ-013). Claim rate limits key on peer id, not IP range
+- Limit: a holder can delete an envelope after the proof. Claim rate limits key on peer id, not IP range
   (OQ-018).
 
 ### Against the registry (3)
@@ -136,13 +136,19 @@ Visible to the network and not hidden by Flink v1:
 - While Flink watches for messages in the background, holders see that an address is connected
   for as long as it is. The network key is new at each start and does not name the account, but the
   mailbox id is the same.
-- Peers on direct connections see each other's IP address. With "hide my IP" calls go only through
+- Contacts on direct connections see each other's IP address, and presence records in the DHT say
+  at which addresses a network key is online (not whose it is). With "hide my IP" (D-090) there are
+  no direct connections and no published addresses: messages go through members, calls through
   a relay (D-083); without a reachable relay the call does not start. The relay sees both IP
   addresses, the duration and the amount of data (OQ-067), never the content.
 - Invite links can name servers (D-060). Accepting such an invite tells those servers the IP
   address; the invite screen lists them first. Whoever gets an invite learns the addresses in it,
   which can include the inviter's own address when they host.
-- Hosting from the app opens a TCP port on the computer (D-061); it is off by default.
+- Members that take or hand out an envelope see the IP address on the other end, not who it is and
+  not what it says. Hiding this too is OQ-068.
+- Helping (D-088) opens TCP and UDP ports on the computer and at the router (D-089) and is on by
+  default on computers. The address is then known as one of a member.
+- Relays that introduce two devices (D-087) see both addresses and the time.
 - The DHT reveals that a node looks up a mailbox id or a manifest.
 - Sealed sender v1 in libsignal is classical: a future quantum attacker who recorded traffic
   could learn who sent to whom, not the content (OQ-006).

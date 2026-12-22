@@ -285,6 +285,70 @@ async fn scenario() {
     assert!(alice.messenger().outbox().await.unwrap().is_empty());
 }
 
+/// The network changes while somebody is away: many members join and some leave. A message
+/// sent then still arrives.
+#[test]
+fn members_come_and_go() {
+    let t = std::thread::Builder::new()
+        .stack_size(flink_core::STACK_SIZE)
+        .spawn(|| flink_core::create_runtime().unwrap().block_on(churn()))
+        .unwrap();
+    t.join().unwrap();
+}
+
+async fn churn() {
+    let (nodes, boot, boot_addr) = holders().await;
+    let (mut alice, alice_key) = Box::pin(account("ChurnA", boot, &boot_addr)).await;
+    let (mut bob, _) = Box::pin(account("ChurnB", boot, &boot_addr)).await;
+    let alice_id = alice.messenger().account_id();
+    let bob_id = bob.messenger().account_id();
+    let link = encode_invite_link(&alice.messenger_mut().create_invite().await.unwrap());
+    bob.add_contact_from_link(&link, now_unix()).await.unwrap();
+    receive_until(&mut alice, |e| !e.is_empty()).await;
+    alice.accept_contact(&bob_id, now_unix()).await.unwrap();
+    receive_until(&mut bob, |e| !e.is_empty()).await;
+    alice.net().shutdown().await;
+    let alice_messenger = alice.into_messenger();
+
+    // Twelve newcomers know nothing of her mailbox; two of six holders vanish.
+    let mut newcomers = Vec::new();
+    for _ in 0..12 {
+        let key = identity::Keypair::generate_ed25519();
+        let n = start_full_node(config(key), 1 << 30, |c| {
+            c.mailbox_pow_bits = MAILBOX_POW;
+            c.contact_pow_bits = CONTACT_POW;
+        })
+        .await
+        .unwrap();
+        join(&n.handle, boot, &boot_addr).await;
+        newcomers.push(n);
+    }
+    for n in &nodes[4..] {
+        n.handle.shutdown().await;
+    }
+    let _ = timeout(Duration::from_secs(20), bob.net().bootstrap()).await;
+    bob.send_text(&alice_id, "still here", now_unix())
+        .await
+        .unwrap();
+    let held = stored(&nodes[..4]);
+    assert!(held >= 3, "only {held} copies");
+
+    let mut alice = Box::pin(online(alice_messenger, alice_key, boot, &boot_addr)).await;
+    let (own, _) = alice.register_mailboxes(now_unix()).await.unwrap();
+    assert_eq!(own, 9, "the newcomers take over from those who left");
+    let ev = receive_until(&mut alice, |e| !texts(e).is_empty()).await;
+    assert_eq!(texts(&ev), vec!["still here".to_string()]);
+
+    // Bob hides his address: although both are online, his message takes the way over members.
+    bob.net().set_private(true);
+    bob.send_text(&alice_id, "guess where", now_unix())
+        .await
+        .unwrap();
+    assert!(alice.receive_direct(now_unix()).await.is_empty());
+    let ev = receive_until(&mut alice, |e| !texts(e).is_empty()).await;
+    assert_eq!(texts(&ev), vec!["guess where".to_string()]);
+}
+
 /// Performance (spec section 10): local 1:1 message latency, both devices online on localhost.
 /// Measures send (encrypt, pad, direct stream) until the recipient has decrypted and stored the
 /// message. Run explicitly: `cargo test --release -p flink-core --test e2e -- --ignored latency`.

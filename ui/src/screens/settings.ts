@@ -135,7 +135,12 @@ export function settingsScreen(section: SettingsSection): Screen {
           ),
           check("big", "big_text", t("settings.big_text"), t("settings.big_text_hint")),
         ],
-        connection: async () => [connectionPanel(app)],
+        connection: async () => [
+          connectionPanel(app, [
+            check("help", "help_network", t("net.help_on"), t("net.help_hint")),
+            check("router", "open_router", t("net.router_on"), t("net.router_hint")),
+          ]),
+        ],
         privacy: async () => [
           h(
             "section",

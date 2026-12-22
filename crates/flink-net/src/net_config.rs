@@ -6,10 +6,16 @@ use libp2p::identity::Keypair;
 use flink_types::VersionPolicy;
 
 /// Configuration of one node.
+#[allow(clippy::struct_excessive_bools, reason = "independent switches")]
 pub struct NetConfig {
     pub keypair: Keypair,
     pub listen: Vec<Multiaddr>,
+    /// A server: introduces others to each other from the start.
     pub relay_server: bool,
+    /// An app that does the same as soon as it finds out that it can be reached from outside.
+    pub volunteer: bool,
+    /// Hides our address from everybody but servers: no introductions and no hole punching.
+    pub private: bool,
     /// Full nodes serve the DHT; phones, browsers and plain clients use it only (Kademlia
     /// client mode) and never enter other nodes' routing tables.
     pub dht_server: bool,
@@ -40,6 +46,8 @@ impl NetConfig {
             keypair,
             listen,
             relay_server: false,
+            volunteer: false,
+            private: false,
             dht_server: true,
             policy: VersionPolicy::new(flink_types::PROTOCOL_VERSION),
             pow_bits: Self::DEFAULT_POW_BITS,

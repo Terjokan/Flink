@@ -1,18 +1,23 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use flink_crypto::{Context, pow_solve};
 use flink_types::{ProtocolKind, VersionPolicy, decode_limited, encode_canonical, pb, protocol_id};
 use futures::StreamExt as _;
+use libp2p::core::transport::ListenerId;
 use libp2p::kad::{
     self, GetClosestPeersOk, GetRecordOk, QueryId, QueryResult, Quorum, Record, RecordKey,
 };
 use libp2p::request_response::{self, OutboundRequestId, ProtocolSupport, ResponseChannel};
-use libp2p::swarm::SwarmEvent;
 use libp2p::swarm::behaviour::toggle::Toggle;
+use libp2p::swarm::{
+    ConnectionId, FromSwarm, NetworkBehaviour as _, NewExternalAddrCandidate, SwarmEvent,
+};
 use libp2p::{
-    Multiaddr, PeerId, StreamProtocol, Swarm, autonat, dcutr, identify, noise, ping, relay, tcp,
-    yamux,
+    Multiaddr, PeerId, StreamProtocol, Swarm, autonat, dcutr, identify, multiaddr::Protocol, noise,
+    ping, relay, tcp, yamux,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -28,6 +33,68 @@ const INBOUND_QUEUE: usize = 256;
 const CLOSE_TIME: Duration = Duration::from_secs(1);
 /// Distance of pings on quiet nodes; below what routers keep an idle connection for.
 const QUIET_PING: Duration = Duration::from_secs(240);
+
+/// Two devices behind routers meet at a relay only to agree on a direct connection. These
+/// limits keep that cheap for whoever helps; nothing else is ever sent this way (D-087).
+fn relay_config(server: bool) -> relay::Config {
+    relay::Config {
+        max_reservations: if server { 2048 } else { 32 },
+        max_circuits: if server { 256 } else { 8 },
+        max_circuits_per_peer: 4,
+        max_circuit_duration: Duration::from_secs(60),
+        max_circuit_bytes: 64 * 1024,
+        ..relay::Config::default()
+    }
+}
+
+/// The port next to `/tcp/<port>` where servers and helpers speak QUIC. UDP on the same number
+/// belongs to the call relay.
+const QUIC_OFFSET: u16 = 1000;
+
+/// The QUIC address that belongs to a TCP address of a server.
+pub fn quic_twin(addr: &Multiaddr) -> Option<Multiaddr> {
+    let mut out = Multiaddr::empty();
+    let mut found = false;
+    for p in addr {
+        if let Protocol::Tcp(port) = p {
+            found = true;
+            let port = if port == 0 {
+                0
+            } else {
+                port.checked_add(QUIC_OFFSET)?
+            };
+            out = out.with(Protocol::Udp(port)).with(Protocol::QuicV1);
+        } else {
+            out = out.with(p);
+        }
+    }
+    found.then_some(out)
+}
+
+/// Whether an address makes sense outside of the own network. Names do.
+fn is_everywhere(a: &Multiaddr) -> bool {
+    match a.iter().next() {
+        Some(Protocol::Ip4(ip)) => crate::port_mapper::is_public(ip),
+        Some(Protocol::Ip6(ip)) => ip.segments().first().is_some_and(|s| s & 0xe000 == 0x2000),
+        Some(Protocol::Dns(_) | Protocol::Dns4(_) | Protocol::Dns6(_)) => true,
+        _ => false,
+    }
+}
+
+fn is_circuit(a: &Multiaddr) -> bool {
+    a.iter().any(|p| matches!(p, Protocol::P2pCircuit))
+}
+
+/// How this node can be reached.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reach {
+    /// In the own network.
+    pub local: Vec<Multiaddr>,
+    /// From everywhere, as confirmed by others or by the router.
+    pub external: Vec<Multiaddr>,
+    /// Through relays that keep a place for us, without our own id at the end.
+    pub circuits: Vec<Multiaddr>,
+}
 
 fn now_unix() -> u64 {
     SystemTime::now()
@@ -68,6 +135,13 @@ enum Command {
     Dial(Multiaddr, oneshot::Sender<Result<(), NetError>>),
     Listen(Multiaddr, oneshot::Sender<Result<(), NetError>>),
     ListenAddrs(oneshot::Sender<Vec<Multiaddr>>),
+    Reach(oneshot::Sender<Reach>),
+    Reserve(Vec<Multiaddr>),
+    External(Multiaddr, bool),
+    AwaitDirect(PeerId, oneshot::Sender<()>),
+    DirectPeers(oneshot::Sender<Vec<PeerId>>),
+    Serve(bool),
+    Members(oneshot::Sender<Vec<(PeerId, Multiaddr)>>),
     Handshake(PeerId, oneshot::Sender<Result<u16, NetError>>),
     Request {
         peer: PeerId,
@@ -92,6 +166,7 @@ enum Command {
 pub struct NodeHandle {
     peer_id: PeerId,
     commands: mpsc::Sender<Command>,
+    private: Arc<AtomicBool>,
 }
 
 impl NodeHandle {
@@ -121,6 +196,57 @@ impl NodeHandle {
 
     pub async fn listen_addrs(&self) -> Result<Vec<Multiaddr>, NetError> {
         self.call(Command::ListenAddrs).await
+    }
+
+    pub async fn reach(&self) -> Result<Reach, NetError> {
+        self.call(Command::Reach).await
+    }
+
+    /// The relays (`…/p2p/<relay>`) that shall keep a place for us, so that others can find us
+    /// behind a router. Places at other relays are given up, lost ones are asked for again.
+    pub async fn reserve(&self, relays: Vec<Multiaddr>) -> Result<(), NetError> {
+        self.commands
+            .send(Command::Reserve(relays))
+            .await
+            .map_err(|_| NetError::Stopped)
+    }
+
+    /// An address the router opened for us, or closed again.
+    pub async fn set_external(&self, addr: Multiaddr, open: bool) {
+        let _ = self.commands.send(Command::External(addr, open)).await;
+    }
+
+    /// Waits until there is a direct connection to `peer`: one over a relay does not count.
+    pub async fn direct(&self, peer: PeerId, patience: Duration) -> bool {
+        let wait = self.call(|tx| Command::AwaitDirect(peer, tx));
+        matches!(tokio::time::timeout(patience, wait).await, Ok(Ok(())))
+    }
+
+    pub async fn is_direct(&self, peer: PeerId) -> bool {
+        self.direct_peers().await.contains(&peer)
+    }
+
+    pub async fn direct_peers(&self) -> Vec<PeerId> {
+        self.call(Command::DirectPeers).await.unwrap_or_default()
+    }
+
+    /// Hides from everybody but servers whether and where this device is online.
+    pub fn set_private(&self, on: bool) {
+        self.private.store(on, Ordering::Relaxed);
+    }
+
+    pub fn is_private(&self) -> bool {
+        self.private.load(Ordering::Relaxed)
+    }
+
+    /// Makes a helping app a server for everybody who can reach it, also in the own network.
+    pub async fn serve(&self, on: bool) {
+        let _ = self.commands.send(Command::Serve(on)).await;
+    }
+
+    /// Connected members that carry the network, with an address that works from everywhere.
+    pub async fn members(&self) -> Vec<(PeerId, Multiaddr)> {
+        self.call(Command::Members).await.unwrap_or_default()
     }
 
     /// Runs the signed version handshake (if not done yet) and returns the version.
@@ -207,10 +333,20 @@ struct NodeLoop {
     dht_servers: HashSet<PeerId>,
     ip_limiter: IpRangeLimiter,
     rate: PeerRateLimiter,
-    dials: HashMap<libp2p::swarm::ConnectionId, oneshot::Sender<Result<(), NetError>>>,
+    dials: HashMap<ConnectionId, oneshot::Sender<Result<(), NetError>>>,
     queries: HashMap<QueryId, QueryReply>,
     listen_addrs: Vec<Multiaddr>,
     relay_server: bool,
+    volunteer: bool,
+    private: bool,
+    /// Open connections and whether each one goes over a relay.
+    connections: HashMap<PeerId, HashMap<ConnectionId, bool>>,
+    direct_waiters: HashMap<PeerId, Vec<oneshot::Sender<()>>>,
+    /// Our places at relays, and whether the relay agreed yet.
+    places: HashMap<ListenerId, (Multiaddr, bool)>,
+    external: Vec<Multiaddr>,
+    /// The address others confirmed last.
+    confirmed: Option<Multiaddr>,
 }
 
 enum QueryReply {
@@ -234,7 +370,8 @@ pub async fn start_node(
         .filter_map(|v| StreamProtocol::try_from_owned(protocol_id(ProtocolKind::Rpc, v)).ok())
         .map(|p| (p, ProtocolSupport::Full))
         .collect();
-    let relay_server = config.relay_server;
+    let (relay_server, volunteer, private) =
+        (config.relay_server, config.volunteer, config.private);
     let dht_server = config.dht_server;
     let max_connections = config.max_connections;
     let (request_timeout, quiet) = (config.request_timeout, config.quiet);
@@ -259,7 +396,8 @@ pub async fn start_node(
                 key,
                 relay_client,
                 protocols,
-                (relay_server, dht_server),
+                (relay_server, volunteer, private),
+                dht_server,
                 max_connections,
                 (request_timeout, quiet),
             )
@@ -268,9 +406,12 @@ pub async fn start_node(
         .with_swarm_config(|c| c.with_idle_connection_timeout(Duration::from_secs(120)))
         .build();
     for addr in &config.listen {
-        swarm
-            .listen_on(addr.clone())
-            .map_err(|_| NetError::Address)?;
+        // A computer without IPv6 is no reason to stop.
+        let optional = matches!(addr.iter().next(), Some(Protocol::Ip6(_)));
+        match swarm.listen_on(addr.clone()) {
+            Err(_) if !optional => return Err(NetError::Address),
+            _ => {}
+        }
     }
     let (commands_tx, commands_rx) = mpsc::channel(COMMAND_QUEUE);
     let (inbound_tx, inbound_rx) = mpsc::channel(INBOUND_QUEUE);
@@ -293,12 +434,20 @@ pub async fn start_node(
         queries: HashMap::new(),
         listen_addrs: Vec::new(),
         relay_server,
+        volunteer,
+        private,
+        connections: HashMap::new(),
+        direct_waiters: HashMap::new(),
+        places: HashMap::new(),
+        external: Vec::new(),
+        confirmed: None,
     };
     tokio::spawn(node.run(commands_rx));
     Ok((
         NodeHandle {
             peer_id,
             commands: commands_tx,
+            private: Arc::new(AtomicBool::new(private)),
         },
         inbound_rx,
     ))
@@ -308,7 +457,8 @@ fn create_behaviour(
     key: &libp2p::identity::Keypair,
     relay_client: relay::client::Behaviour,
     protocols: Vec<(StreamProtocol, ProtocolSupport)>,
-    (relay_server, dht_server): (bool, bool),
+    (relay_server, volunteer, private): (bool, bool, bool),
+    dht_server: bool,
     max_connections: u32,
     (request_timeout, quiet): (Duration, bool),
 ) -> FlinkBehaviour {
@@ -323,7 +473,7 @@ fn create_behaviour(
     let mut autonat_cfg = autonat::Config::default();
     if quiet {
         ping_cfg = ping_cfg.with_interval(QUIET_PING);
-        if !dht_server {
+        if !dht_server && !volunteer {
             kad_cfg.set_periodic_bootstrap_interval(None);
             autonat_cfg.retry_interval = Duration::from_secs(3600);
             autonat_cfg.refresh_interval = Duration::from_secs(3600);
@@ -343,17 +493,19 @@ fn create_behaviour(
         .with_max_pending_outgoing(Some(64));
     FlinkBehaviour {
         limits: libp2p_connection_limits::Behaviour::new(limits),
-        identify: identify::Behaviour::new(identify::Config::new(
-            "/flink/id/1".to_owned(),
-            key.public(),
-        )),
+        identify: identify::Behaviour::new(
+            identify::Config::new("/flink/id/1".to_owned(), key.public())
+                .with_hide_listen_addrs(private),
+        ),
         ping: ping::Behaviour::new(ping_cfg),
         kad: kademlia,
         relay_client,
+        // Helps only while this node has an address that can be reached from outside.
         relay_server: Toggle::from(
-            relay_server.then(|| relay::Behaviour::new(local, relay::Config::default())),
+            (relay_server || (volunteer && !private))
+                .then(|| relay::Behaviour::new(local, relay_config(relay_server))),
         ),
-        dcutr: dcutr::Behaviour::new(local),
+        dcutr: Toggle::from((!private).then(|| dcutr::Behaviour::new(local))),
         autonat: autonat::Behaviour::new(local, autonat_cfg),
         rpc: request_response::Behaviour::with_codec(
             FrameCodec,
@@ -393,14 +545,19 @@ impl NodeLoop {
         tracing::info!(event = "net.stopped");
     }
 
+    #[allow(clippy::too_many_lines, reason = "one arm per command")]
     fn on_command(&mut self, cmd: Command) {
         match cmd {
             Command::Dial(addr, tx) => {
-                let opts = libp2p::swarm::dial_opts::DialOpts::unknown_peer_id()
-                    .address(addr)
+                let tcp = addr.iter().any(|p| matches!(p, Protocol::Tcp(_)));
+                let opts = libp2p::swarm::dial_opts::DialOpts::unknown_peer_id().address(addr);
+                let opts = if tcp {
                     // Not from the listening port: Windows sockets can refuse that.
-                    .allocate_new_port()
-                    .build();
+                    opts.allocate_new_port().build()
+                } else {
+                    // QUIC does it, so that the server sees the port others can use too.
+                    opts.build()
+                };
                 let id = opts.connection_id();
                 match self.swarm.dial(opts) {
                     Ok(()) => {
@@ -421,6 +578,28 @@ impl NodeLoop {
             }
             Command::ListenAddrs(tx) => {
                 let _ = tx.send(self.listen_addrs.clone());
+            }
+            Command::Reach(tx) => {
+                let _ = tx.send(self.reach());
+            }
+            Command::Reserve(relays) => self.reserve(&relays),
+            Command::External(addr, open) => self.set_external(addr, open),
+            Command::AwaitDirect(peer, tx) => {
+                if self.is_direct(&peer) {
+                    let _ = tx.send(());
+                } else {
+                    let waiters = self.direct_waiters.entry(peer).or_default();
+                    waiters.retain(|w| !w.is_closed());
+                    waiters.push(tx);
+                }
+            }
+            Command::Serve(on) => self.serve(on),
+            Command::Members(tx) => {
+                let _ = tx.send(self.members());
+            }
+            Command::DirectPeers(tx) => {
+                let direct = self.connections.keys().filter(|p| self.is_direct(p));
+                let _ = tx.send(direct.copied().collect());
             }
             Command::Handshake(peer, tx) => self.start_handshake(peer, tx),
             Command::Request {
@@ -493,6 +672,130 @@ impl NodeLoop {
         }
     }
 
+    fn reach(&self) -> Reach {
+        Reach {
+            local: self
+                .listen_addrs
+                .iter()
+                .filter(|a| !is_circuit(a))
+                .cloned()
+                .collect(),
+            external: self.external.clone(),
+            circuits: self
+                .places
+                .values()
+                .filter(|(_, agreed)| *agreed)
+                .map(|(a, _)| a.clone())
+                .collect(),
+        }
+    }
+
+    fn reserve(&mut self, relays: &[Multiaddr]) {
+        if self.private {
+            return;
+        }
+        let wanted: Vec<Multiaddr> = relays
+            .iter()
+            .map(|r| r.clone().with(Protocol::P2pCircuit))
+            .collect();
+        let old: Vec<ListenerId> = self
+            .places
+            .iter()
+            .filter(|(_, (a, _))| !wanted.contains(a))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in old {
+            self.places.remove(&id);
+            self.swarm.remove_listener(id);
+        }
+        for w in wanted {
+            if !self.places.values().any(|(a, _)| *a == w)
+                && let Ok(id) = self.swarm.listen_on(w.clone())
+            {
+                self.places.insert(id, (w, false));
+            }
+        }
+    }
+
+    /// Only nodes that can be reached belong into the tables of others: everybody else would
+    /// wait for them in vain.
+    fn update_role(&mut self) {
+        if self.volunteer {
+            let mode = if self.relay_server || !self.external.is_empty() {
+                kad::Mode::Server
+            } else {
+                kad::Mode::Client
+            };
+            self.swarm.behaviour_mut().kad.set_mode(Some(mode));
+        }
+    }
+
+    fn serve(&mut self, on: bool) {
+        self.relay_server = on;
+        for a in self.listen_addrs.iter().filter(|a| !is_circuit(a)) {
+            if on {
+                self.swarm.add_external_address(a.clone());
+            } else if !self.external.contains(a) {
+                self.swarm.remove_external_address(a);
+            }
+        }
+        self.update_role();
+    }
+
+    fn members(&self) -> Vec<(PeerId, Multiaddr)> {
+        let tcp = |a: &&Multiaddr| a.iter().any(|p| matches!(p, Protocol::Tcp(_)));
+        self.dht_servers
+            .iter()
+            .filter(|p| self.sessions.contains_key(p) && self.is_direct(p))
+            .filter_map(|p| {
+                let addrs = self.known_addrs.get(p)?;
+                let mut public = addrs.iter().filter(|a| is_everywhere(a) && !is_circuit(a));
+                let addr = public.clone().find(tcp).or_else(|| public.next())?;
+                Some((*p, addr.clone().with_p2p(*p).ok()?))
+            })
+            .collect()
+    }
+
+    fn set_external(&mut self, addr: Multiaddr, open: bool) {
+        if open {
+            if !self.external.contains(&addr) {
+                self.swarm.add_external_address(addr.clone());
+                self.external.push(addr);
+            }
+        } else {
+            self.swarm.remove_external_address(&addr);
+            self.external.retain(|a| *a != addr);
+        }
+        self.update_role();
+    }
+
+    /// Only direct connections are left, so the next request takes one.
+    fn is_direct(&self, peer: &PeerId) -> bool {
+        self.connections
+            .get(peer)
+            .is_some_and(|c| !c.is_empty() && c.values().all(|relayed| !relayed))
+    }
+
+    /// Requests go over any connection there is: once a direct one exists, those over relays,
+    /// which are slow and end soon, have done their work.
+    fn prefer_direct(&mut self, peer: PeerId) {
+        if self.is_direct(&peer) {
+            for w in self.direct_waiters.remove(&peer).unwrap_or_default() {
+                let _ = w.send(());
+            }
+            return;
+        }
+        let all = self.connections.get(&peer).into_iter().flatten();
+        let (relayed, direct): (Vec<_>, Vec<_>) = all.partition(|(_, relayed)| **relayed);
+        if direct.is_empty() {
+            return;
+        }
+        let relayed: Vec<ConnectionId> = relayed.into_iter().map(|(id, _)| *id).collect();
+        for id in relayed {
+            self.swarm.close_connection(id);
+        }
+    }
+
     fn start_handshake(&mut self, peer: PeerId, tx: oneshot::Sender<Result<u16, NetError>>) {
         if let Some(v) = self.sessions.get(&peer) {
             let _ = tx.send(Ok(*v));
@@ -546,6 +849,7 @@ impl NodeLoop {
         }
     }
 
+    #[allow(clippy::too_many_lines, reason = "one arm per event")]
     fn on_swarm_event(&mut self, event: SwarmEvent<FlinkBehaviourEvent>) {
         match event {
             SwarmEvent::ConnectionEstablished {
@@ -557,27 +861,38 @@ impl NodeLoop {
                 if let Some(tx) = self.dials.remove(&connection_id) {
                     let _ = tx.send(Ok(()));
                 }
-                if endpoint.is_dialer() {
+                let relayed = endpoint.is_relayed();
+                self.connections
+                    .entry(peer_id)
+                    .or_default()
+                    .insert(connection_id, relayed);
+                self.prefer_direct(peer_id);
+                if endpoint.is_dialer() && !relayed {
                     self.known_addrs
                         .entry(peer_id)
                         .or_default()
                         .insert(endpoint.get_remote_address().clone());
                 }
             }
-            SwarmEvent::NewListenAddr { address, .. } => {
-                // Relays are run on publicly reachable hosts: their listen addresses are what
-                // they put into relay reservations. Other nodes learn theirs via AutoNAT.
-                if self.relay_server
-                    && !address
-                        .iter()
-                        .any(|p| matches!(p, libp2p::multiaddr::Protocol::P2pCircuit))
-                {
+            SwarmEvent::NewListenAddr {
+                address,
+                listener_id,
+            } => {
+                if let Some((_, agreed)) = self.places.get_mut(&listener_id) {
+                    *agreed = true;
+                }
+                // Servers can be reached: their listen addresses are what they put into relay
+                // reservations. Other nodes learn theirs via AutoNAT.
+                if self.relay_server && !is_circuit(&address) {
                     self.swarm.add_external_address(address.clone());
                 }
                 self.listen_addrs.push(address);
             }
             SwarmEvent::ExpiredListenAddr { address, .. } => {
                 self.listen_addrs.retain(|a| *a != address);
+            }
+            SwarmEvent::ListenerClosed { listener_id, .. } => {
+                self.places.remove(&listener_id);
             }
             SwarmEvent::OutgoingConnectionError { connection_id, .. } => {
                 if let Some(tx) = self.dials.remove(&connection_id) {
@@ -586,9 +901,18 @@ impl NodeLoop {
             }
             SwarmEvent::ConnectionClosed {
                 peer_id,
-                num_established: 0,
+                connection_id,
+                num_established,
                 ..
             } => {
+                if let Some(c) = self.connections.get_mut(&peer_id) {
+                    c.remove(&connection_id);
+                }
+                if num_established > 0 {
+                    self.prefer_direct(peer_id);
+                    return;
+                }
+                self.connections.remove(&peer_id);
                 self.sessions.remove(&peer_id);
                 self.dht_servers.remove(&peer_id);
                 self.ip_limiter.remove(&peer_id);
@@ -602,9 +926,40 @@ impl NodeLoop {
                 for a in info.listen_addrs.into_iter().take(16) {
                     set.insert(a);
                 }
+                // The port we dial from is the one we listen on (QUIC). Some routers show
+                // another one outside; identify would replace it with ours, but the one outside
+                // is what the other side has to aim at.
+                let quic = info.observed_addr.iter().any(|p| p == Protocol::QuicV1);
+                if quic
+                    && !is_circuit(&info.observed_addr)
+                    && let Some(d) = self.swarm.behaviour_mut().dcutr.as_mut()
+                {
+                    let addr = &info.observed_addr;
+                    d.on_swarm_event(FromSwarm::NewExternalAddrCandidate(
+                        NewExternalAddrCandidate { addr },
+                    ));
+                }
                 if info.protocols.iter().any(|p| p.as_ref() == KAD_PROTOCOL) {
                     self.dht_servers.insert(peer_id);
                     self.try_add_routing(peer_id);
+                } else if self.dht_servers.remove(&peer_id) {
+                    // Can no longer be reached from outside.
+                    self.swarm.behaviour_mut().kad.remove_peer(&peer_id);
+                }
+            }
+            SwarmEvent::Behaviour(FlinkBehaviourEvent::Dcutr(e)) => {
+                tracing::debug!(event = "net.hole_punch", worked = e.result.is_ok());
+            }
+            // Servers dialled us back: we can be reached (or no longer).
+            SwarmEvent::Behaviour(FlinkBehaviourEvent::Autonat(
+                autonat::Event::StatusChanged { new, .. },
+            )) if !self.relay_server && !self.private => {
+                if let Some(old) = self.confirmed.take() {
+                    self.set_external(old, false);
+                }
+                if let autonat::NatStatus::Public(addr) = new {
+                    self.confirmed = Some(addr.clone());
+                    self.set_external(addr, true);
                 }
             }
             SwarmEvent::Behaviour(FlinkBehaviourEvent::Rpc(e)) => self.on_rpc(e),

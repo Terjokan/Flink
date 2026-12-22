@@ -26,8 +26,9 @@ This checks what is missing (and offers to install it), builds Flink and opens i
 3. Copy the invite link and send it. Your friend picks **A friend invited me** and pastes it.
    The link brings the server address along, so there is nothing else to set up.
 
-This works at once in the same home network. For friends elsewhere, forward one port
-(TCP for messages, UDP for calls) in your router and enter your public address under Settings > Connection, or run a server on a
+This works at once in the same home network. For friends elsewhere, Flink asks your router to open
+the port itself. If the router does not allow that (Settings > Connection says so), forward one port
+(TCP for messages, UDP for calls) yourself and enter your public address under Settings > Connection, or run a server on a
 machine that is always on:
 
 ```bash
@@ -50,7 +51,7 @@ Copy `Flink-server-<version>-linux-x86_64` and `install_server.sh` (both made by
 sudo bash install_server.sh --host chat.example.org
 ```
 
-Open port 4001 there, TCP for messages and UDP for calls, then paste the printed address in Flink under Settings > Connection.
+Open port 4001 there, TCP for messages and UDP for calls, and UDP port 5001, which helps devices to find a direct way to each other. Then paste the printed address in Flink under Settings > Connection.
 The server keeps waiting messages on disk and cannot read them. It updates itself with the same
 five signatures as the apps; `--no-auto-update` turns that off. Run the script with `--help` for
 all options, including how to remove the server.
@@ -64,7 +65,9 @@ all options, including how to remove the server.
   Android the phone's own filter is used.
 - In a call green means on, red and crossed out means muted, grey and crossed out means off, with
   the state written below each button.
-- Two people behind routers reach each other through a Flink server, which cannot hear or see the
+- All members carry the network together: every computer that can be reached from outside does the
+  same as a server while Flink runs (can be switched off). Servers are only online more reliably.
+- Two people behind routers are connected directly where the routers allow it. Calls otherwise go through a Flink server, which cannot hear or see the
   call. "Hide my IP address" sends every call that way.
 - Sharing the screen on Linux needs PipeWire; the system asks which screen or window to share.
 

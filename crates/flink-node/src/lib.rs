@@ -2,15 +2,16 @@
 #![forbid(unsafe_code)]
 
 mod call_relay;
+mod online_times;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use flink_mailbox::{
-    AvailabilityModel, AvailabilityTable, BlobHolder, BlobHolderConfig, HolderConfig, MailboxHolder,
+use flink_mailbox::{BlobHolder, BlobHolderConfig, HolderConfig, MailboxHolder};
+use flink_net::{
+    InboundRequest, Multiaddr, NetConfig, NetError, NodeHandle, RpcKind, quic_twin, start_node,
 };
-use flink_net::{InboundRequest, NetConfig, NetError, NodeHandle, RpcKind, start_node};
 use flink_types::{decode_limited, encode_canonical, pb};
 use tokio::sync::{Notify, Semaphore, mpsc};
 
@@ -96,7 +97,14 @@ async fn start_node_with(
     let peer_bytes = config.keypair.public().to_peer_id().to_bytes();
     config.request_timeout = NetConfig::PATIENT;
     config.quiet = true;
+    let quic: Vec<Multiaddr> = config.listen.iter().filter_map(quic_twin).collect();
     let (handle, inbound) = start_node(config).await?;
+    for addr in quic {
+        // Helps others to get through their routers; everything works without it too.
+        if handle.listen(addr).await.is_err() {
+            tracing::warn!(event = "node.no_quic");
+        }
+    }
     let mut cfg = HolderConfig::new(peer_bytes, node_quota);
     configure(&mut cfg);
     let holder = match mailboxes {
@@ -104,7 +112,13 @@ async fn start_node_with(
         None => MailboxHolder::new(cfg),
     };
     let holder = Arc::new(Mutex::new(holder));
-    tokio::spawn(serve(inbound, holder.clone(), blobs.clone(), relay));
+    tokio::spawn(serve(
+        inbound,
+        holder.clone(),
+        blobs.clone(),
+        relay,
+        online_times::OnlineTimes::open(mailboxes),
+    ));
     Ok(FullNode {
         handle,
         holder,
@@ -149,8 +163,8 @@ async fn serve(
     holder: Arc<Mutex<MailboxHolder>>,
     blobs: Option<Arc<Mutex<BlobHolder>>>,
     relay: Option<call_relay::CallRelay>,
+    mut times: online_times::OnlineTimes,
 ) {
-    let mut table = AvailabilityTable::default();
     let mut bells: HashMap<[u8; 32], Arc<Notify>> = HashMap::new();
     let watchers = Arc::new(Semaphore::new(MAX_WATCHERS));
     let mut tick = tokio::time::interval(Duration::from_secs(3600));
@@ -199,7 +213,7 @@ async fn serve(
                     }
                     continue;
                 }
-                let level = u32::from(table.level());
+                let level = times.level();
                 let (response, arrived) = match holder.lock() {
                     Ok(mut h) => (h.handle_request(&req.payload, now_unix(), level), h.take_arrivals()),
                     Err(_) => Default::default(),
@@ -210,7 +224,7 @@ async fn serve(
                 req.respond(response).await;
             }
             _ = tick.tick() => {
-                table.observe(now_unix(), true);
+                times.observe(now_unix());
                 bells.retain(|_, b| Arc::strong_count(b) > 1);
                 if let Ok(mut h) = holder.lock() {
                     h.expire(now_unix());

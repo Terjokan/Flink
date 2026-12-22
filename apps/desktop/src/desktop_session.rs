@@ -14,7 +14,7 @@ use flink_chat::{CallSession, ChatEvent, Messenger};
 use flink_core::{FlinkClient, SharedBlobs, now_unix};
 use flink_crypto::SecretBytes;
 use flink_mailbox::{BlobHolder, BlobHolderConfig};
-use flink_net::{Multiaddr, NetConfig, PeerId, identity};
+use flink_net::{Multiaddr, NetConfig, PeerId, Reach, identity};
 use flink_store::{
     KeyProtection, Opened, SqlStore, Store, StoreError, Table, create_database_key, create_lock,
     has_lock, open_lock, replace_after_duress,
@@ -22,7 +22,7 @@ use flink_store::{
 use flink_types::pb;
 use flink_ui_bridge::{UiError, UiEventView, event_view};
 
-use crate::desktop_network::{Hosted, Network, parse_server};
+use crate::desktop_network::{Hosted, Network, Sharing, parse_server};
 use crate::desktop_update::{UpdateConfig, Updates};
 use crate::desktop_watch::{self, WatchFile};
 use crate::os_open::{Choices, Computer, Device, Notice, NoticeKind};
@@ -72,6 +72,8 @@ pub struct Session {
     outbox_at: u32,
     outbox_wait: u32,
     asleep: bool,
+    /// Where this device can be reached, as published last.
+    reach: Reach,
     /// What the watch file and the system were told last.
     watch_file: Option<WatchFile>,
     choices: Option<Choices>,
@@ -130,6 +132,8 @@ pub struct Host {
     pub session: Option<Session>,
     /// What updates need to know about this installation.
     pub updates: UpdateConfig,
+    /// Whether this computer may help the network and ask the router (not in tests).
+    pub shares: bool,
     /// The server inside the app while the account is locked.
     kept_server: Option<Hosted>,
     pub device: Box<dyn Device>,
@@ -175,6 +179,8 @@ impl Desktop {
                     Ok(rt) => {
                         let mut host = Host::new(data, downloads, bootstrap_addrs());
                         host.updates.installed = device.installed();
+                        // With servers given for development there is no network to help.
+                        host.shares = !device.is_phone() && host.bootstrap.is_empty();
                         host.device = Box::new(device);
                         rt.block_on(host.run(rx));
                     }
@@ -244,9 +250,21 @@ async fn go_online(
         vec!["/ip4/0.0.0.0/tcp/0".parse().map_err(|_| UiError::Failed)?],
     );
     config.dht_server = false;
+    config.private = messenger.ui_setting("hide_my_ip").await? == "1";
     let (handle, inbound) = flink_net::start_node(config)
         .await
         .map_err(|_| UiError::Failed)?;
+    // QUIC gets through routers; IPv6 often needs no way through at all.
+    for addr in [
+        "/ip4/0.0.0.0/udp/0/quic-v1",
+        "/ip6/::/udp/0/quic-v1",
+        "/ip6/::/tcp/0",
+    ] {
+        let addr = addr.parse().map_err(|_| UiError::Failed)?;
+        if handle.listen(addr).await.is_err() {
+            tracing::info!(event = "desktop.not_listening");
+        }
+    }
     let blobs: SharedBlobs = Arc::new(std::sync::Mutex::new(
         BlobHolder::open(&data.join("blobs"), BlobHolderConfig::new(BLOB_QUOTA))
             .map_err(|_| UiError::Failed)?,
@@ -304,6 +322,7 @@ impl Host {
             session: None,
             updates: UpdateConfig::of_this_app(Computer.installed()),
             device: Box::new(Computer),
+            shares: false,
             kept_server: None,
             restart: None,
             hidden_since: None,
@@ -435,6 +454,42 @@ impl Host {
         if s.choices.as_ref() != Some(&choices) {
             self.device.apply(&choices);
             s.choices = Some(choices);
+        }
+    }
+
+    /// Shares the network as the settings say, and tells contacts when this device can be
+    /// reached in another way than before.
+    async fn take_part(&mut self, now: u64) {
+        let shares = self.shares;
+        let Some(s) = self.session.as_mut() else {
+            return;
+        };
+        let store = s.client.messenger().store();
+        let m = s.client.messenger();
+        let mut on = [false; 3];
+        for (key, on) in ["help_network", "open_router", "hide_my_ip"]
+            .iter()
+            .zip(&mut on)
+        {
+            let Ok(v) = m.ui_setting(key).await else {
+                return;
+            };
+            *on = v == "1";
+        }
+        let [help, open_router, private] = on;
+        let wanted = Sharing {
+            help: help && shares,
+            open_router: open_router && shares,
+            private,
+        };
+        s.network.share(store, &self.data, wanted).await;
+        s.network.look_around(store).await;
+        let reach = s.network.reach().await;
+        if reach != s.reach && s.network.is_online() {
+            match s.client.publish_presence(now).await {
+                Ok(()) => s.reach = reach,
+                Err(e) => tracing::debug!(event = "desktop.presence_failed", error = %e),
+            }
         }
     }
 
@@ -582,6 +637,7 @@ impl Host {
         self.tell(&events).await;
         if n.is_multiple_of(APPLY_EVERY_TICKS) {
             self.apply_settings().await;
+            self.take_part(now).await;
         }
         let Some(s) = self.session.as_mut() else {
             return;
@@ -712,6 +768,7 @@ impl Host {
             outbox_at: 0,
             outbox_wait: OUTBOX_FIRST_TICKS,
             asleep: false,
+            reach: Reach::default(),
             watch_file: None,
             choices: None,
         });

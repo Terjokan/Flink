@@ -23,7 +23,7 @@ mod probe_tracker;
 pub use availability_model::AvailabilityModel;
 pub use availability_table::AvailabilityTable;
 pub use blob_holder::{BLOB_POW_BITS, BlobHolder, BlobHolderConfig, StagedBlob};
-pub use holder_selection::{SELECTION_TARGET, level_probability, select_holders};
+pub use holder_selection::{SELECTION_TARGET, copies_suffice, level_probability, select_holders};
 pub use mailbox_error::MailboxError;
 pub use mailbox_holder::{HolderConfig, MailboxHolder};
 pub use mailbox_owner::{MailboxOwner, create_envelope_frame, create_hint, hint_key, hint_rings};

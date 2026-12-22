@@ -108,6 +108,8 @@ futures-executor = "=0.3.34"
 # Networking
 libp2p = { version = "=0.57.1", default-features = false, features = ["autonat", "dcutr", "dns", "ed25519", "identify", "kad", "macros", "noise", "ping", "quic", "relay", "request-response", "tcp", "tokio", "websocket", "yamux"] }
 libp2p-connection-limits = "=0.7.0"
+# Asks the home router to open a port (UPnP, D-089).
+igd-next = { version = "=0.17.1", default-features = false, features = ["aio_tokio"] }
 tokio = { version = "=1.54.2", features = ["rt", "rt-multi-thread", "macros", "sync", "time", "signal"] }
 futures = "=0.3.34"
 async-trait = "=0.1.92"

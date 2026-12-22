@@ -15,6 +15,7 @@ flink-types = { workspace = true }
 flink-crypto = { workspace = true }
 libp2p = { workspace = true }
 libp2p-connection-limits = { workspace = true }
+igd-next = { workspace = true }
 tokio = { workspace = true }
 futures = { workspace = true }
 async-trait = { workspace = true }

@@ -281,10 +281,11 @@ or tokens after that time.
 1. `deliver` tries direct delivery first if the envelope is not a contact request and the target
    device certificate has a `peer_id`.
 2. `try_connect`: handshake on an existing connection, or read the `PresenceRecord` at
-   `flink/v1/presence/<peer id>`, refuse it if expired, dial up to its 8 addresses and handshake.
-   The record is unsigned; the Noise handshake proves the peer id (D-033). Devices publish their
-   listen addresses only (a TODO in `flink_client.rs` notes that external and relay addresses
-   are not published yet).
+   `flink/v1/presence/<peer id>`, refuse it if expired, dial its direct addresses (at most 16 entries) at once, then its relay
+   addresses followed by hole punching (D-087), and handshake.
+   The record is unsigned; the Noise handshake proves the peer id (D-033). Devices publish
+   confirmed outside addresses, those in the own network and their places at relays, again whenever
+   these change; none at all with "hide my IP" (D-090).
 3. Request kind Direct with `DirectDelivery { frame }`. The receiver answers `DirectAck { status
    }`: 0 when the frame was queued for processing (queue of 256), 1 when refused (D-034).
 4. Anything but status 0 makes the sender fall back to the mailbox holders.
@@ -295,9 +296,9 @@ Every device has a mailbox and a contact-request mailbox (`MailboxOwner`): a ran
 secret, `mailbox_id` = BLAKE3(`flink/v1/mailbox-id`, secret), and a separate hybrid owner key
 derived from an auth seed that never leaves the device.
 
-Holders are the 5 DHT servers closest to the mailbox id (`holders_for`, `DEFAULT_COPIES`).
-Weighting by availability and post-put storage challenges exist only in the simulator
-(OQ-013, D-025..D-027). A sender that reaches no holder keeps the envelope and tries again until
+The 20 members closest to the mailbox id (`neighbours`) are asked; up to 9 of them hold it. A
+sender puts the envelope to five at a time, checks each with a `StorageProbe`, and stops at 5 or
+more proven copies that are online with 99.9 % by their levels (`copies_suffice`), or at 9 (D-088). A sender that reaches no holder keeps the envelope and tries again until
 `expires_hour` (D-068). Owners repeat create and token upload every 30 minutes. Holders do not replicate to each other: the `replicate`
 request is handled like `put`, but no code sends it.
 
@@ -328,8 +329,8 @@ Mailbox status codes (`MailboxError::status`): 0 ok, 1 malformed, 2 unknown mail
 
 `StorageProbe` / `StorageProbeReply` (BLAKE3 derive-key with `flink/v1/storage-proof` over
 `challenge || frame`, plus availability level 0..3; the `mailbox.proto` comment says "keyed with
-the challenge", which is not what the code does) are answered by holders; the real client
-does not send probes yet (OQ-013).
+the challenge", which is not what the code does) are answered by holders. The level comes from the
+online hours over the week, kept in the file `online-times`.
 
 **Watch** (D-081): `MailboxWatch { mailbox_id, token, seen }` waits for new envelopes. The holder
 compares the hash of the token with the one the owner registered, answers at once with the hints
