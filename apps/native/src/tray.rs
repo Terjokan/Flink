@@ -79,8 +79,12 @@ mod system {
 #[cfg(windows)]
 mod system {
     use super::{UnboundedSender, Wish, picture, t};
+    use std::sync::Arc;
     use tray_icon::menu::{Menu, MenuEvent, MenuItem};
     use tray_icon::{Icon, MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
+
+    /// Fixed, because the handler is set only once, also when the symbol is made again.
+    const OPEN: &str = "open";
 
     pub struct Tray(#[allow(dead_code)] TrayIcon);
 
@@ -89,14 +93,14 @@ mod system {
             let p = picture(32)?;
             let (width, height) = p.dimensions();
             let icon = Icon::from_rgba(p.into_raw(), width, height).ok()?;
-            let open = MenuItem::new(t("tray.open"), true, None);
+            let open = MenuItem::with_id(OPEN, t("tray.open"), true, None);
             let quit = MenuItem::new(t("tray.quit"), true, None);
             let menu = Menu::with_items(&[&open, &quit]).ok()?;
-            let (opens, clicked) = (open.id().clone(), wishes.clone());
-            MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
-                let wish = if e.id == opens { Wish::Show } else { Wish::Quit };
+            let clicked = wishes.clone();
+            MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| {
+                let wish = if e.id == OPEN { Wish::Show } else { Wish::Quit };
                 let _ = wishes.send(wish);
-            }));
+            })));
             TrayIconEvent::set_event_handler(Some(move |e| {
                 if let TrayIconEvent::Click {
                     button: MouseButton::Left,
