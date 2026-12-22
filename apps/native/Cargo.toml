@@ -8,6 +8,9 @@ publish = false
 
 # Its own workspace: gpui needs a newer compiler and many crates the core does not have.
 [workspace]
+members = ["screen"]
+# Only for Linux, and it needs PipeWire: built on its own.
+default-members = ["."]
 
 [lints.rust]
 unsafe_code = "forbid"
@@ -32,6 +35,8 @@ jiff = "1"
 image = { version = "0.25", default-features = false, features = ["png"] }
 tokio = { version = "1", features = ["sync"] }
 
+flink-calls = { path = "calls" }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
 
@@ -50,6 +55,11 @@ overflow-checks = true
 strip = "symbols"
 panic = "abort"
 
+# Far too slow for video otherwise.
+[profile.dev.package.flink-picture]
+opt-level = 3
+[profile.dev.package.flink-calls]
+opt-level = 1
 [profile.dev.package."*"]
 opt-level = 2
 

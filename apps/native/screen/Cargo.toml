@@ -1,0 +1,16 @@
+[package]
+name = "flink-screen"
+description = "Shares the screen in calls on Linux: a small program next to Flink"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+flink-picture = { path = "../picture" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "0.14", default-features = false, features = ["async-io", "screencast"] }
+async-io = "2"
+pipewire = "0.10"
+x11rb = "0.13"

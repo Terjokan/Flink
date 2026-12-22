@@ -1,0 +1,11 @@
+[package]
+name = "flink-picture"
+description = "Pictures of calls: formats of cameras and screens, sizes, colours"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+fast_image_resize = { version = "6", default-features = false, features = ["std"] }
+zune-jpeg = { version = "0.5", default-features = false, features = ["std", "x86"] }

@@ -1,4 +1,10 @@
 FROM docker.io/library/ubuntu:22.04
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential clang cmake pkg-config perl curl ca-certificates file unzip xdg-utils patchelf git \
-  libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev librsvg2-dev libdbus-1-dev libayatana-appindicator3-dev desktop-file-utils libxkbcommon-x11-dev libxkbcommon-dev libxcb1-dev libwayland-dev && rm -rf /var/lib/apt/lists/*
+  libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev librsvg2-dev libdbus-1-dev libayatana-appindicator3-dev desktop-file-utils libxkbcommon-x11-dev libxkbcommon-dev libxcb1-dev libwayland-dev \
+  libasound2-dev libpipewire-0.3-dev libclang-dev && rm -rf /var/lib/apt/lists/*
+# The headers of a newer PipeWire, which its Rust crate wants. The library stays the old one, so
+# that the program starts on older systems.
+RUN curl -fsSL --retry 3 -o /tmp/pw.tgz https://github.com/PipeWire/pipewire/archive/refs/tags/1.4.9.tar.gz \
+  && echo "8066a7b220069e4c6e3b02bd2b6ea303bba66df255023c07c99323449ba8fe3c  /tmp/pw.tgz" | sha256sum -c --quiet && mkdir /tmp/pw && tar -xzf /tmp/pw.tgz -C /tmp/pw --strip-components=1 \
+  && rm -rf /usr/include/spa-0.2/spa && cp -r /tmp/pw/spa/include/spa /usr/include/spa-0.2/ && rm -rf /tmp/pw /tmp/pw.tgz
