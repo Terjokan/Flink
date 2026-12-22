@@ -80,6 +80,17 @@ pub async fn dispatch(d: &mut Host, cmd: &str, req: &Value) -> Result<Value, UiE
             session_call(d, "profile", req).await
         }
         "lock" => d.lock().await.map(|()| json!({})),
+        // Whether Flink starts with the computer; `on` changes it. Only an installed file can.
+        "autostart" => {
+            let program = d.updates.installed.as_deref();
+            let can = program.is_some() && !d.device.is_phone();
+            if let Some(on) = req.get("on").and_then(Value::as_bool)
+                && !(can && crate::autostart::set(program.filter(|_| on)))
+            {
+                return Err(UiError::Failed);
+            }
+            Ok(json!({ "can": can, "on": can && crate::autostart::is_on() }))
+        }
         "visible" => {
             let on = req.get("on").and_then(Value::as_bool);
             d.set_visible(on.ok_or(UiError::NotAllowed)?).await;

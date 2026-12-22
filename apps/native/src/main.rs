@@ -8,6 +8,7 @@
 extern crate gpui_kit as gpui;
 
 mod app;
+mod background;
 mod chat;
 mod data;
 mod dialogs;
@@ -15,14 +16,15 @@ mod look;
 mod release;
 mod settings;
 mod setup;
+mod tray;
 mod words;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use flink_desktop::{Computer, Desktop, Device};
-use gpui_kit::prelude::*;
-use gpui_kit::{TitlebarOptions, WindowBounds, WindowOptions, px, size};
+use background::{Background, Desk, Wish};
+use flink_desktop::Desktop;
+use gpui_kit::QuitMode;
 
 const APP_ID: &str = "org.flink.desktop";
 
@@ -57,28 +59,23 @@ fn download_dir(home: &std::path::Path) -> PathBuf {
         .unwrap_or_else(|| home.join("Downloads"))
 }
 
-/// Says why there is no window (mostly a graphics driver), also in a file: a Windows program
-/// has no terminal.
-fn no_window(log: &std::path::Path, error: &dyn std::fmt::Display) -> ! {
-    let text = format!(
-        "Flink {} could not open its window: {error:#}\n",
-        env!("CARGO_PKG_VERSION")
-    );
-    eprint!("{text}");
-    if std::fs::write(log, text).is_ok() {
-        Computer.open_file(log);
-    }
-    std::process::exit(1);
-}
-
 fn main() {
     flink_desktop::protect_memory();
     let Some((data, downloads)) = folders() else {
         eprintln!("Flink: no home folder");
         std::process::exit(1);
     };
-    let log = data.join("start-error.txt");
-    let core = match Desktop::start(data, downloads, Computer) {
+    words::set_lang("");
+    let (wishes, mut wished) = tokio::sync::mpsc::unbounded_channel();
+    let again = wishes.clone();
+    let shown = move || {
+        let _ = again.send(Wish::Show);
+    };
+    if !flink_desktop::instance::claim(&data, shown) {
+        return;
+    }
+    let hidden = std::env::args().any(|a| a == flink_desktop::autostart::HIDDEN);
+    let core = match Desktop::start(data.clone(), downloads, Desk(wishes.clone())) {
         Ok(core) => Arc::new(core),
         Err(e) => {
             eprintln!("Flink: {e}");
@@ -97,31 +94,15 @@ fn main() {
                 eprintln!("built-in font not loaded: {e}");
             }
             gpui_kit::init(cx);
-            cx.on_window_closed(|cx, _| cx.quit()).detach();
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::centered(None, size(px(1100.), px(740.)), cx)),
-                window_min_size: Some(size(px(760.), px(520.))),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Flink".into()),
-                    ..Default::default()
-                }),
-                app_id: Some(APP_ID.into()),
-                // For X11; Windows takes it from the program, Wayland from the desktop file.
-                icon: image::load_from_memory(include_bytes!("../icon.png"))
-                    .ok()
-                    .map(|i| std::sync::Arc::new(i.into_rgba8())),
-                ..Default::default()
-            };
-            let window = gpui_kit::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| app::Flink::new(core, window, cx))
-            });
-            cx.spawn(async move |_| {
-                // Without a window nobody could see or end the program.
-                if let Err(e) = window.await {
-                    no_window(&log, &e);
+            cx.set_app_identity("org.flink.desktop", "Flink");
+            cx.set_quit_mode(QuitMode::Explicit);
+            let background = Background::new(core, data, wishes);
+            background::start(&background, hidden, cx);
+            cx.spawn(async move |cx| {
+                while let Some(wish) = wished.recv().await {
+                    cx.update(|cx| background::fulfil(&background, wish, cx));
                 }
             })
             .detach();
-            cx.activate(true);
         });
 }

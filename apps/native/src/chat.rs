@@ -92,12 +92,13 @@ impl Flink {
         let chat = self.chats.get(id);
         let last = chat.and_then(|c| c.last.as_ref());
         let unread = chat.map_or(0, |c| c.unread);
+        let covered = self.setting("hide_messages") == "1";
         let preview = match last {
             _ if waiting => t("list.waiting"),
             None => t(if group { "list.group_empty" } else { "list.empty" }),
             // Previews are off: the text stays encrypted until the chat is opened.
-            Some(_) if unread > 0 && last.is_some_and(|m| m.hidden) => t("list.new"),
-            Some(m) if m.hidden => {
+            Some(m) if unread > 0 && (m.hidden || covered) => t("list.new"),
+            Some(m) if m.hidden || covered => {
                 let today = day(Timestamp::now().as_second());
                 let date = day(m.sent_at);
                 if date == today { clock(m.sent_at) } else { date }
@@ -898,10 +899,12 @@ impl Flink {
             );
         }
         if !m.text.is_empty() {
-            body = body.child(self.message_text(&m, cx));
+            body = body.child(self.covered(&m, self.message_text(&m, cx), cx));
         }
         if m.file.is_some() {
-            body = body.child(self.file(&id, &m, cx));
+            let file = self.file(&id, &m, cx);
+            let picture = self.got.get(&m.id).is_some_and(|g| g.picture.is_some());
+            body = body.child(if picture { self.covered(&m, file, cx) } else { file });
         }
         body = body.children(if m.failed {
             Some(problem(l, t("chat.not_delivered")))
@@ -959,6 +962,7 @@ impl Flink {
                 )
             });
         column()
+            .w_full()
             .when(new_day, |d| {
                 let rule = || div().flex_1().h_px().bg(l.line);
                 d.child(
@@ -972,6 +976,33 @@ impl Flink {
                 )
             })
             .child(line)
+            .into_any_element()
+    }
+
+    /// With hidden messages a text keeps its place but shows only while pointed at.
+    fn covered(&self, m: &Message, content: AnyElement, cx: &mut Cx) -> AnyElement {
+        if self.setting("hide_messages") != "1" {
+            return content;
+        }
+        let l = self.look;
+        let shown = self.uncovered.as_ref() == Some(&m.id);
+        let id = m.id.clone();
+        row()
+            .child(
+                div()
+                    .id(SharedString::from(format!("c-{id}")))
+                    .rounded_md()
+                    .when(!shown, |d| d.bg(l.field))
+                    .on_hover(cx.listener(move |app, over: &bool, _, cx| {
+                        if *over {
+                            app.uncovered = Some(id.clone());
+                        } else if app.uncovered.as_ref() == Some(&id) {
+                            app.uncovered = None;
+                        }
+                        cx.notify();
+                    }))
+                    .child(div().when(!shown, |d| d.opacity(0.)).child(content)),
+            )
             .into_any_element()
     }
 
@@ -1282,7 +1313,11 @@ impl Flink {
             return format!("✓ {}", t("chat.sent"));
         }
         let members = |g: &crate::data::Group| g.members.len().saturating_sub(1);
-        let others = self.groups.iter().find(|g| group && g.id == chat).map_or(1, members);
+        let others = self
+            .groups
+            .iter()
+            .find(|g| group && g.id == chat)
+            .map_or(1, members);
         if m.arrived < others {
             let (n, all) = (m.arrived.to_string(), others.to_string());
             return format!("✓✓ {}", tf("chat.delivered_some", &[("n", &n), ("all", &all)]));

@@ -91,6 +91,8 @@ message StoredMessage {
   repeated bytes delivered_to = 12;
   // How often it was sent again because no receipt came.
   uint32 resent = 13;
+  // When it was sent again last.
+  uint64 resent_at = 14;
 }
 
 // An envelope no server took yet; sent again until it expires.

@@ -11,11 +11,12 @@ use crate::look::{
 use crate::setup::MIN_CODE;
 use crate::words::{t, tf};
 
-const SECTIONS: [(Section, &str, &str); 6] = [
+const SECTIONS: [(Section, &str, &str); 7] = [
     (Section::Account, "settings.account", "user"),
     (Section::Appearance, "settings.appearance", "palette"),
     (Section::Connection, "settings.connection", "server"),
     (Section::Privacy, "settings.privacy", "shield"),
+    (Section::Notify, "settings.notify", "bell"),
     (Section::Lock, "settings.lock", "lock"),
     (Section::Updates, "settings.updates", "info"),
 ];
@@ -125,6 +126,7 @@ impl Flink {
             }
             Section::Connection => self.connection(body, window, cx),
             Section::Privacy => self.privacy(body, cx),
+            Section::Notify => self.notifications(body, cx),
             Section::Lock => self.lock_settings(body, window, cx),
             Section::Updates => {
                 let updates = self.updates(cx);
@@ -441,6 +443,15 @@ impl Flink {
                 })),
         )
         .child(self.on_off("previews", "privacy.previews", Some("privacy.previews_hint"), cx))
+        .child(self.on_off("hide_messages", "privacy.hide", Some("privacy.hide_hint"), cx))
+        .when(cfg!(windows), |d| {
+            d.child(self.on_off(
+                "block_capture",
+                "privacy.capture",
+                Some("privacy.capture_hint"),
+                cx,
+            ))
+        })
         .child(
             column()
                 .items_start()
@@ -449,6 +460,40 @@ impl Flink {
                 .child(self.pick("retention_days", &keep, "0", cx))
                 .child(hint(l, t("settings.retention_hint"))),
         )
+    }
+
+    fn notifications(&mut self, body: Div, cx: &mut Cx) -> Div {
+        let l = self.look;
+        body.child(self.on_off("notify", "notify.on", Some("notify.on_hint"), cx))
+            .child(self.on_off(
+                "background",
+                "notify.background",
+                Some("notify.background_hint"),
+                cx,
+            ))
+            .children(self.autostart.map(|on| {
+                row()
+                    .w_full()
+                    .gap_6()
+                    .justify_between()
+                    .child(
+                        column()
+                            .flex_1()
+                            .min_w_0()
+                            .child(strong(t("notify.autostart")))
+                            .child(hint(l, t("notify.autostart_hint"))),
+                    )
+                    .child(
+                        switch(l, "autostart", on, t("notify.autostart")).on_click(cx.listener(
+                            move |app, _, window, cx| {
+                                app.act("autostart", json!({ "on": !on }), window, cx, |app, v, _, _| {
+                                    app.autostart = Some(v["on"] == true);
+                                    app.say(t("settings.saved"));
+                                });
+                            },
+                        )),
+                    )
+            }))
     }
 
     /// Runs a password command, then empties the fields.

@@ -82,12 +82,14 @@ impl<S: Store> Messenger<S> {
             .filter(|m| {
                 let wait = RESEND_AFTER_SECS.saturating_mul(4u64.saturating_pow(m.resent));
                 let age = now.saturating_sub(m.sent_at);
+                let since_last = now.saturating_sub(m.sent_at.max(m.resent_at));
                 m.outgoing
                     && !m.delivered
                     && !m.failed
                     && m.sent_at < before
                     && m.resent < MAX_RESENDS
-                    && (wait..RESEND_WITHIN_SECS).contains(&age)
+                    && age < RESEND_WITHIN_SECS
+                    && since_last >= wait
                     && !waiting.contains(&m.message_id)
             })
             .take(MAX_AT_ONCE)
@@ -107,6 +109,7 @@ impl<S: Store> Messenger<S> {
             };
             out.extend(self.send_content(contact_id, &content, now).await?);
             m.resent = m.resent.saturating_add(1);
+            m.resent_at = now;
             self.put_sealed(&m).await?;
             tracing::info!(event = "chat.sent_again", times = m.resent);
         }

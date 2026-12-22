@@ -508,6 +508,7 @@ impl Host {
         self.session = None;
         self.kept_server = None;
         tokio::time::sleep(Duration::from_millis(300)).await;
+        crate::instance::release(&self.data);
         crate::desktop_update::start_program(program);
         std::process::exit(0);
     }

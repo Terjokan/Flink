@@ -37,6 +37,7 @@ pub enum Section {
     Appearance,
     Connection,
     Privacy,
+    Notify,
     Lock,
     Updates,
 }
@@ -130,6 +131,10 @@ pub struct Flink {
     pub details: bool,
     pub emoji: bool,
     pub focus: FocusHandle,
+    /// The message whose text shows, when texts are hidden (setting `hide_messages`).
+    pub uncovered: Option<String>,
+    /// Whether Flink can start with the computer, and does.
+    pub autostart: Option<bool>,
     notice: Option<(String, bool, Instant)>,
     last_input: Instant,
     generation: u64,
@@ -179,6 +184,8 @@ impl Flink {
             details: true,
             emoji: false,
             focus: cx.focus_handle(),
+            uncovered: None,
+            autostart: None,
             notice: None,
             last_input: Instant::now(),
             generation: 0,
@@ -193,7 +200,13 @@ impl Flink {
                 app.show(Page::Name, window, cx);
             }
         });
-        cx.observe_window_activation(window, |app, window, cx| {
+        let visible = |app: &Self, window: &mut Window, cx: &mut Cx| {
+            let on = window.is_window_active();
+            app.call("visible", json!({ "on": on }), window, cx, |_, _, _, _| {});
+        };
+        visible(&app, window, cx);
+        cx.observe_window_activation(window, move |app, window, cx| {
+            visible(app, window, cx);
             // What came while the window was in the background counts as read once it is seen.
             if window.is_window_active() && matches!(app.page, Page::Chat { .. }) {
                 app.refresh(window, cx);
@@ -281,6 +294,10 @@ impl Flink {
         self.call("get_settings", json!({}), window, cx, |app, v, window, cx| {
             app.settings = parse(v.unwrap_or_default());
             app.apply_settings(window, cx);
+            app.call("autostart", json!({}), window, cx, |app, v, _, _| {
+                let v = v.unwrap_or_default();
+                app.autostart = (v["can"] == true).then(|| v["on"] == true);
+            });
             app.show(Page::Friends, window, cx);
         });
     }
