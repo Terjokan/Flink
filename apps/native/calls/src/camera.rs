@@ -22,7 +22,9 @@ fn possible() -> bool {
     !cfg!(windows)
         || std::env::var_os("SystemRoot").is_some_and(|root| {
             let system = std::path::Path::new(&root).join("System32");
-            ["mf.dll", "mfplat.dll", "mfreadwrite.dll"].iter().all(|f| system.join(f).exists())
+            ["mf.dll", "mfplat.dll", "mfreadwrite.dll"]
+                .iter()
+                .all(|f| system.join(f).exists())
         })
 }
 
@@ -58,7 +60,12 @@ impl Drop for Running {
 fn open(wanted: &str) -> Option<Camera> {
     let mut list = all();
     // The chosen one first. A webcam often has a second entry that gives no pictures.
-    list.sort_by_key(|(index, name)| (crate::device_id(name) != wanted, index.as_index().unwrap_or(u32::MAX)));
+    list.sort_by_key(|(index, name)| {
+        (
+            crate::device_id(name) != wanted,
+            index.as_index().unwrap_or(u32::MAX),
+        )
+    });
     for (index, _) in list {
         for format in FORMATS {
             let wish = CameraFormat::new_from(WIDTH, HEIGHT, format, RATE);
@@ -115,6 +122,8 @@ pub fn start(
         }
         let _ = camera.stop_stream();
     };
-    let _ = std::thread::Builder::new().name("flink-camera".into()).spawn(work);
+    let _ = std::thread::Builder::new()
+        .name("flink-camera".into())
+        .spawn(work);
     Running(stop)
 }

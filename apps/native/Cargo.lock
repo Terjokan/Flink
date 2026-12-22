@@ -10682,9 +10682,9 @@ dependencies = [
 
 [[package]]
 name = "stun-types"
-version = "2.0.6"
+version = "2.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed2f6131e9d19a5af9dd7787def2c6037884cf4233734e0552c9d3c1ec6a74fa"
+checksum = "dd1108cee751e52425400125c21f66d0a78db0e053caefba1c41ced8a0717005"
 dependencies = [
  "byteorder",
  "crc",

@@ -285,14 +285,13 @@ impl Flink {
                     );
             }
         } else {
-            host =
-                host.child(
-                    button(l, "host-start", t("net.host_start"), Kind::Primary)
-                        .when(self.busy.contains("host_start"), |b| b.opacity(0.5))
-                        .on_click(cx.listener(|app, _, window, cx| {
-                            app.network_act("host_start", json!({}), window, cx)
-                        })),
-                );
+            host = host.child(
+                button(l, "host-start", t("net.host_start"), Kind::Primary)
+                    .when(self.busy.contains("host_start"), |b| b.opacity(0.5))
+                    .on_click(cx.listener(|app, _, window, cx| {
+                        app.network_act("host_start", json!({}), window, cx);
+                    })),
+            );
         }
         let servers = n.servers.into_iter().map(|s| {
             let id = s.id.clone();
@@ -473,7 +472,11 @@ impl Flink {
             self.devices = Some(Default::default());
             // Some drivers take their time.
             let found = cx.background_executor().spawn(async {
-                [flink_calls::microphones(), flink_calls::speakers(), flink_calls::cameras()]
+                [
+                    flink_calls::microphones(),
+                    flink_calls::speakers(),
+                    flink_calls::cameras(),
+                ]
             });
             cx.spawn_in(window, async move |this, cx| {
                 let found = found.await;
@@ -502,27 +505,32 @@ impl Flink {
             let all = std::iter::once((String::new(), t("calls.system")))
                 .chain(names.into_iter().map(|n| (flink_calls::device_id(&n), n)));
             body = body.child(
-                card(l).w_full().child(card_title(l, picture, label)).children(all.map(|(id, name)| {
-                    let on = id == chosen;
-                    row()
-                        .id(SharedString::from(format!("{key}-{id}")))
-                        .role(Role::RadioButton)
-                        .aria_label(name.clone())
-                        .tab_index(0)
-                        .focus_visible(|s| s.border_color(l.accent_text))
-                        .border_2()
-                        .border_color(transparent_black())
-                        .w_full()
-                        .gap_3()
-                        .px_2()
-                        .py_1()
-                        .rounded_lg()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(l.hover))
-                        .child(state_dot(l, on))
-                        .child(div().flex_1().min_w_0().child(name))
-                        .on_click(cx.listener(move |app, _, window, cx| app.save_setting(key, &id, window, cx)))
-                })),
+                card(l)
+                    .w_full()
+                    .child(card_title(l, picture, label))
+                    .children(all.map(|(id, name)| {
+                        let on = id == chosen;
+                        row()
+                            .id(SharedString::from(format!("{key}-{id}")))
+                            .role(Role::RadioButton)
+                            .aria_label(name.clone())
+                            .tab_index(0)
+                            .focus_visible(|s| s.border_color(l.accent_text))
+                            .border_2()
+                            .border_color(transparent_black())
+                            .w_full()
+                            .gap_3()
+                            .px_2()
+                            .py_1()
+                            .rounded_lg()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(l.hover))
+                            .child(state_dot(l, on))
+                            .child(div().flex_1().min_w_0().child(name))
+                            .on_click(
+                                cx.listener(move |app, _, window, cx| app.save_setting(key, &id, window, cx)),
+                            )
+                    })),
             );
         }
         body.child(
@@ -741,9 +749,7 @@ impl Flink {
                 });
             }))
         };
-        box_ = if !u.enabled {
-            box_.child(hint(l, t("update.off")))
-        } else {
+        box_ = if u.enabled {
             match u.phase.as_str() {
                 "ready" => box_.child(line("update.ready")).child(act(
                     "install",
@@ -783,6 +789,8 @@ impl Flink {
                     }))
                     .child(act("check", "update.check", Kind::Secondary, "update_check", cx)),
             }
+        } else {
+            box_.child(hint(l, t("update.off")))
         };
         if let Some(sha) = u.sha256 {
             box_ = box_.child(self.fold("proof", t("update.proof"), cx));

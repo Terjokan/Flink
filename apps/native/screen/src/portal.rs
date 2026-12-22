@@ -32,7 +32,10 @@ pub fn share() -> Result<(), Failure> {
         let portal = Screencast::new().await.map_err(missing)?;
         let kinds = portal.available_source_types().await.map_err(missing)?;
         let cursors = portal.available_cursor_modes().await.unwrap_or_default();
-        let session = portal.create_session(CreateSessionOptions::default()).await.map_err(missing)?;
+        let session = portal
+            .create_session(CreateSessionOptions::default())
+            .await
+            .map_err(missing)?;
         let mut wish = SelectSourcesOptions::default()
             .set_sources(kinds & (SourceType::MONITOR | SourceType::WINDOW))
             .set_multiple(false)
@@ -50,7 +53,11 @@ pub fn share() -> Result<(), Failure> {
                 ashpd::Error::Response(ResponseError::Cancelled) => Failure::Cancelled,
                 e => Failure::Broken(e.to_string()),
             })?;
-        let node = chosen.streams().first().ok_or(Failure::Cancelled)?.pipe_wire_node_id();
+        let node = chosen
+            .streams()
+            .first()
+            .ok_or(Failure::Cancelled)?
+            .pipe_wire_node_id();
         let remote = portal
             .open_pipe_wire_remote(&session, OpenPipeWireRemoteOptions::default())
             .await
@@ -84,9 +91,15 @@ fn wish() -> Result<Vec<u8>, pw::Error> {
             Choice,
             Range,
             Rectangle,
-            Rectangle { width: 1920, height: 1080 },
+            Rectangle {
+                width: 1920,
+                height: 1080
+            },
             Rectangle { width: 1, height: 1 },
-            Rectangle { width: 16384, height: 16384 }
+            Rectangle {
+                width: 16384,
+                height: 16384
+            }
         ),
         property!(
             FormatProperties::VideoFramerate,
@@ -124,7 +137,10 @@ fn pictures(remote: OwnedFd, node: u32) -> Result<(), pw::Error> {
         },
     )?;
     let (ended, unread) = (main.clone(), main.clone());
-    let seen = Seen { format: VideoInfoRaw::default(), due: Instant::now() };
+    let seen = Seen {
+        format: VideoInfoRaw::default(),
+        due: Instant::now(),
+    };
     let _listener = stream
         .add_local_listener_with_user_data(seen)
         .state_changed(move |_, _, old, new| {
@@ -150,16 +166,25 @@ fn pictures(remote: OwnedFd, node: u32) -> Result<(), pw::Error> {
             if now < seen.due {
                 return;
             }
-            let Some(data) = buffer.datas_mut().first_mut() else { return };
+            let Some(data) = buffer.datas_mut().first_mut() else {
+                return;
+            };
             let (offset, stride, size) = {
                 let c = data.chunk();
-                (c.offset() as usize, usize::try_from(c.stride()).unwrap_or(0), c.size())
+                (
+                    c.offset() as usize,
+                    usize::try_from(c.stride()).unwrap_or(0),
+                    c.size(),
+                )
             };
             // No contents: only the mouse moved, or a window is hidden.
             let Some(bytes) = data.data().and_then(|d| d.get(offset..)).filter(|_| size > 0) else {
                 return;
             };
-            let (w, h) = (seen.format.size().width as usize, seen.format.size().height as usize);
+            let (w, h) = (
+                seen.format.size().width as usize,
+                seen.format.size().height as usize,
+            );
             let stride = if stride == 0 { w * 4 } else { stride };
             let format = seen.format.format();
             let rgb = format == VideoFormat::RGBx || format == VideoFormat::RGBA;

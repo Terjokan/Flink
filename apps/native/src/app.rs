@@ -221,7 +221,9 @@ impl Flink {
         .detach();
         cx.spawn_in(window, async move |this, cx| {
             loop {
-                let Ok(calling) = this.update(cx, |app, _| app.talk.is_some()) else { return };
+                let Ok(calling) = this.update(cx, |app, _| app.talk.is_some()) else {
+                    return;
+                };
                 let pace = if calling { crate::call::FAST } else { POLL };
                 cx.background_executor().timer(pace).await;
                 if this.update_in(cx, Self::poll).is_err() {

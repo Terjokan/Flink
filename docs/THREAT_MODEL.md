@@ -40,6 +40,8 @@ a recipient who copies or screenshots content, and physical attacks on running d
   depth only.
 - Files: per-file random key, 1 MiB chunks with STREAM (ChaCha20-Poly1305), BLAKE3 per chunk;
   a wrong chunk is detected and fetched from another source.
+- Calls: the decoders of video and voice (libvpx, libopus, both C) get data only from an accepted
+  contact, after the frame encryption was checked (OQ-066).
 - Calls: WebRTC media plus AES-256-GCM frame encryption from the Rust core. Deviation: the
   call secret is random and sent inside the pairwise session instead of being derived from
   libsignal session state (D-054, OQ-034).
@@ -134,8 +136,9 @@ Visible to the network and not hidden by Flink v1:
 - While Flink watches for messages in the background, holders see that an address is connected
   for as long as it is. The network key is new at each start and does not name the account, but the
   mailbox id is the same.
-- Peers on direct connections see each other's IP address; "hide my IP" for calls needs TURN,
-  which is not available yet (OQ-035), so it refuses to start a call.
+- Peers on direct connections see each other's IP address. With "hide my IP" calls go only through
+  a relay (D-083); without a reachable relay the call does not start. The relay sees both IP
+  addresses, the duration and the amount of data (OQ-067), never the content.
 - Invite links can name servers (D-060). Accepting such an invite tells those servers the IP
   address; the invite screen lists them first. Whoever gets an invite learns the addresses in it,
   which can include the inviter's own address when they host.
@@ -148,6 +151,6 @@ Visible to the network and not hidden by Flink v1:
 
 ## Not tested
 
-- No external audit. No test on Windows or macOS; Linux desktop calls are disabled by the
-  webview (OQ-033). Browser networking does not exist (OQ-027).
+- No external audit. No test on real Windows or macOS. Calls were tested only with made-up
+  cameras and voices (OQ-065). Browser networking does not exist (OQ-027).
 - Performance and resilience were measured on one machine and in the simulator only.

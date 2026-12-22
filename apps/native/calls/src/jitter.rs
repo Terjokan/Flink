@@ -127,7 +127,11 @@ impl Jitter {
         self.ready.extend(sound.iter().take(len));
         self.next = Some(time + len as u64);
         // Packets that are too late now.
-        while self.waiting.first_key_value().is_some_and(|(t, _)| *t < time + len as u64) {
+        while self
+            .waiting
+            .first_key_value()
+            .is_some_and(|(t, _)| *t < time + len as u64)
+        {
             self.waiting.pop_first();
         }
         true
@@ -145,7 +149,9 @@ mod tests {
         };
         (0..100)
             .filter_map(|p| {
-                let sound: Vec<f32> = (0..960).map(|n| ((p * 960 + n) as f32 * 0.05).sin() * 0.3).collect();
+                let sound: Vec<f32> = (0..960)
+                    .map(|n| ((p * 960 + n) as f32 * 0.05).sin() * 0.3)
+                    .collect();
                 e.encode_vec_float(&sound, 1000).ok()
             })
             .collect()
@@ -170,7 +176,15 @@ mod tests {
     fn plays_without_gaps() -> Result<(), opus::Error> {
         assert!(play(0..100)? > 194);
         // Every other pair swapped.
-        assert!(play((0..100).map(|n| if n % 4 == 1 { n + 1 } else if n % 4 == 2 { n - 1 } else { n }))? > 190);
+        assert!(
+            play((0..100).map(|n| if n % 4 == 1 {
+                n + 1
+            } else if n % 4 == 2 {
+                n - 1
+            } else {
+                n
+            }))? > 190
+        );
         // Every tenth packet lost.
         assert!(play((0..100).map(|n| if n % 10 == 5 { 1000 } else { n }))? > 185);
         Ok(())

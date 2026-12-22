@@ -220,6 +220,7 @@ start with `flink/v1/` and are at most 64 bytes. BLAKE3 hashes use derive-key mo
 | `flink/v1/file-chunk` | file STREAM associated data (D-043) |
 | `flink/v1/chunk-hash`, `flink/v1/blob-id` | chunk hash, blob id |
 | `flink/v1/call-frame-key` | HKDF: call frame keys (D-054) |
+| `flink/v1/relay-ticket` | password of a ticket for the call relay (D-083) |
 | `flink/v1/node-pow`, `flink/v1/mailbox-pow`, `flink/v1/name-pow`, `flink/v1/blob-pow` | proofs of work (mailbox creation, node id, name claim, blob) |
 | `flink/v1/contact-request-pow`, `flink/v1/contact-request-digest` | contact-request proof of work, and the digest of `sealed` it covers |
 | `flink/v1/history-key` | local only: second seal of stored messages (D-067) |
@@ -453,7 +454,7 @@ download marker is a placeholder (OQ-022); saved paths are forgotten on restart 
 ## 16. Flow: call signalling and frame keys
 
 - Signalling is `ChatContent.call = CallSignal { call_id (16), kind (offer_sdp, answer_sdp,
-  ice_candidate, hangup, rekey), key_generation, relay_only, frame_secret, sender_index,
+  ice_candidate, hangup, rekey, media), key_generation, relay_only, frame_secret, sender_index,
   participants }`, sent over the pairwise session to an accepted contact, direct when possible.
   Limits: SDP 16 KiB, ICE candidate 1 KiB, at most 6 participants.
 - **Frame keys (deviation, D-054 / OQ-034)**: the spec asks for a key derived from the pairwise
@@ -468,9 +469,14 @@ download marker is a placeholder (OQ-022); saved paths are forgotten on restart 
 - Rotation: the UI calls `call_rekey` every 10 minutes; `set_participants` starts a new
   generation on membership change. Encryption runs in WASM inside an `RTCRtpScriptTransform`
   worker (`apps/web/src/call_worker.ts`); no call starts without it.
-- Gaps: group calls (mesh up to 6) exist in `CallSession` but the UI handles 1:1 only (OQ-032);
-  no TURN credentials, `turn_servers` is empty and "hide my IP" refuses calls (OQ-035); WebRTC is
-  disabled in the Linux webview (OQ-033).
+- Offers have three lines in this order: microphone (Opus), camera and screen (VP8). All are there
+  from the start; `media` (1 microphone, 2 camera, 4 screen, added) tells what is in use.
+- Relays (D-083): TURN (RFC 8656) over UDP at the server's TCP port number. A client asks a server
+  for a ticket: user name `<expiry>:<random>`, password from the server's secret, valid for 12 hours.
+  The offer carries up to four relays with tickets; both sides use them. Relayed addresses exist
+  only inside the relay. With `relay_only` neither side sends its own addresses.
+- If both call each other at once, the call of the smaller account id counts.
+- Gaps: group calls (mesh up to 6) exist in `CallSession` but the UI handles 1:1 only (OQ-032).
 
 ## 17. Release manifests
 

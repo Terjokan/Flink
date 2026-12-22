@@ -18,7 +18,11 @@ pub fn share() -> Result<(), String> {
     let mut last = Vec::new();
     loop {
         let start = Instant::now();
-        let size = display.get_geometry(screen.root).map_err(|e| failed(&e))?.reply().map_err(|e| failed(&e))?;
+        let size = display
+            .get_geometry(screen.root)
+            .map_err(|e| failed(&e))?
+            .reply()
+            .map_err(|e| failed(&e))?;
         let (w, h) = (size.width, size.height);
         let image = display
             .get_image(ImageFormat::Z_PIXMAP, screen.root, 0, 0, w, h, !0)
@@ -35,6 +39,9 @@ pub fn share() -> Result<(), String> {
                 return Ok(());
             }
         }
-        std::thread::sleep(PACE.saturating_sub(start.elapsed()).max(Duration::from_millis(20)));
+        std::thread::sleep(
+            PACE.saturating_sub(start.elapsed())
+                .max(Duration::from_millis(20)),
+        );
     }
 }

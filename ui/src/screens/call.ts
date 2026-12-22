@@ -6,9 +6,9 @@
 // Every call has three lines in this order: microphone, camera, screen. The desktop app does
 // the same. Turning something on or off only changes what a line carries.
 import type { App, Screen } from "../app.js";
-import { avatar, button } from "../app.js";
+import { avatar } from "../app.js";
 import type { CallEvent, CallKey, UiEvent } from "../core_api.js";
-import { base64ToBytes, h } from "../dom.js";
+import { base64ToBytes, h, icon } from "../dom.js";
 import { t } from "../i18n.js";
 import { createCallWorker } from "../trusted.js";
 import { chatScreen } from "./chat.js";
@@ -82,7 +82,8 @@ export function callScreen(peer: string, name: string, offer: CallEvent | null, 
   const sound = h("audio", null);
   sound.autoplay = true;
   const face = h("div", { attrs: { class: "face" } }, avatar(name, peer));
-  const stage = h("div", { attrs: { class: "videos" } }, screen, remote, face, sound, local);
+  const muted = h("p", { attrs: { class: "their-mute", "aria-live": "polite" } }, icon("mic-off"), t("call.they_muted", { name }));
+  const stage = h("div", { attrs: { class: "videos" } }, screen, remote, face, sound, local, muted);
 
   function layout(): void {
     stage.classList.toggle("their-camera", (theirs & CAMERA) !== 0);
@@ -281,23 +282,32 @@ export function callScreen(peer: string, name: string, offer: CallEvent | null, 
     }
   }
 
-  const buttons: { el: HTMLButtonElement; bit: number; on: string; off: string }[] = [];
+  // Every state is said three times, by colour, picture and word: green goes out to the other
+  // side, red is silenced, grey is off.
+  const buttons: { el: HTMLButtonElement; bit: number; name: string; action: [string, string] }[] = [];
+  function round(picture: string, label: string, state: string, kind: string, run: () => void): HTMLButtonElement {
+    return h("button", { attrs: { type: "button", class: `round ${kind}`, "aria-label": label, title: label }, on: { click: run } }, h("i", null, icon(picture)), h("span", null, state));
+  }
   function paint(): void {
     for (const b of buttons) {
       const on = (media & b.bit) !== 0;
-      const label = b.el.querySelector("span");
-      if (label) label.textContent = t(on ? b.on : b.off);
-      b.el.classList.toggle("on", on);
+      const label = t(b.action[on ? 0 : 1]);
+      const picture = { mic: "mic", camera: "video", screen: "screen" }[b.name] ?? b.name;
+      b.el.className = `round ${on ? "sending" : b.bit === MICROPHONE ? "muted" : "off"}`;
+      b.el.title = label;
+      b.el.setAttribute("aria-label", label);
+      b.el.replaceChildren(h("i", null, icon(on ? picture : `${picture}-off`)), h("span", null, t(`call.state_${b.name}_${on ? "on" : "off"}`)));
     }
+    muted.hidden = (theirs & MICROPHONE) !== 0;
   }
 
   return {
     fastPoll: true,
     async render(app: App) {
       if (view) return view;
-      const toggle = (bit: number, icon: string, on: string, off: string, run: () => void): HTMLButtonElement => {
-        const el = button(t(off), "secondary", run, icon);
-        buttons.push({ el, bit, on, off });
+      const toggle = (bit: number, name: string, on: string, off: string, run: () => void): HTMLButtonElement => {
+        const el = round("mic", "", "", "off", run);
+        buttons.push({ el, bit, name, action: [on, off] });
         return el;
       };
       view = h(
@@ -316,9 +326,9 @@ export function callScreen(peer: string, name: string, offer: CallEvent | null, 
             layout();
             tellMedia(app);
           }),
-          toggle(CAMERA, "video", "action.camera_off", "action.camera_on", () => void setCamera(app, (media & CAMERA) === 0)),
+          toggle(CAMERA, "camera", "action.camera_off", "action.camera_on", () => void setCamera(app, (media & CAMERA) === 0)),
           screenSupported() ? toggle(SCREEN, "screen", "action.screen_off", "action.screen_on", () => void setScreen(app, (media & SCREEN) === 0)) : null,
-          button(t("action.hang_up"), "danger", () => stop(app, true), "phone-off"),
+          round("phone-off", t("action.hang_up"), t("action.hang_up"), "end", () => stop(app, true)),
         ),
       );
       layout();

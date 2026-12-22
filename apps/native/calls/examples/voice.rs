@@ -7,7 +7,11 @@ use std::time::{Duration, Instant};
 use flink_calls::{Call, Devices, Happening, Key, Noise, Options, Order, Secret};
 
 fn key(index: u32) -> Key {
-    Key { index, generation: 0, secret: Secret::new([5 + index as u8; 32]) }
+    Key {
+        index,
+        generation: 0,
+        secret: Secret::new([5 + index as u8; 32]),
+    }
 }
 
 fn main() {
@@ -23,7 +27,11 @@ fn main() {
         .and_then(|w| flink_calls::microphones().into_iter().find(|m| m.contains(&w)))
         .map(|m| flink_calls::device_id(&m))
         .unwrap_or_default();
-    println!("microphones: {:?}\nspeakers: {:?}", flink_calls::microphones(), flink_calls::speakers());
+    println!(
+        "microphones: {:?}\nspeakers: {:?}",
+        flink_calls::microphones(),
+        flink_calls::speakers()
+    );
     let (to, from) = channel();
     let start = |own_key, offer, side: usize| {
         let to = to.clone();
@@ -35,7 +43,10 @@ fn main() {
             relay_only: false,
             camera: false,
             noise,
-            devices: Devices { microphone: microphone.clone(), ..Devices::default() },
+            devices: Devices {
+                microphone: microphone.clone(),
+                ..Devices::default()
+            },
         };
         Call::start(options, move |h| drop(to.send((side, h))))
     };

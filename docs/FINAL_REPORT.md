@@ -57,7 +57,7 @@ All 49 entries are in docs/OPEN_QUESTIONS.md. The ones that block a release:
 OQ-004/OQ-038 (no master key ceremony), OQ-027 (browser networking),
 OQ-036 (update download, mirrors, PWA), OQ-041 (mailbox rotation, contacts become unreachable
 after 44 days), OQ-043 (device linking in the apps), OQ-044 (registry in the apps),
-OQ-035 (TURN), OQ-015 (registry persistence), OQ-012 (invite and QR size).
+OQ-015 (registry persistence), OQ-012 (invite and QR size).
 
 ## 4. Not verified
 
@@ -121,4 +121,4 @@ The release desktop app was used by hand against local nodes and a second accoun
 codes, restart and unlock, settings, German, groups and the new restore from the recovery code
 work. Eleven problems were found and fixed, among them a wrong "browser" notice on the desktop,
 a missing call button, a missing restore flow, and `flink-node` not being able to join other
-nodes. Calls still do not work in the Linux desktop app (OQ-033).
+nodes. Calls work in the native desktop app (D-084), but were never tried on two real computers (OQ-065).

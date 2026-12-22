@@ -60,10 +60,11 @@ crate owners with the project's maintainers. Versions are pinned exactly in `Car
 | android-native-keyring-store | =2.0.0 | MIT OR Apache-2.0 | https://github.com/open-source-cooperative/android-native-keyring-store.git | brotskydotcom, Andrepuel | 2026-11-30 | 2026-12-22 | Android only: secrets encrypted with a key in the Android keystore (D-078) |
 | jni | 0.21.1 | MIT OR Apache-2.0 | https://github.com/jni-rs/jni-rs | rib | 2023-03-15 | 2026-12-22 | the Android background service calls Rust (`apps/android/ring`); same version as Tauri |
 | ndk-context | 0.1.1 | MIT OR Apache-2.0 | https://github.com/rust-windowing/android-ndk-rs | francesca64 | 2022-04-19 | 2026-12-22 | gives libp2p's name lookup the Android context in that service |
+| stun-types | =2.0.5 | MIT OR Apache-2.0 | https://github.com/ystreet/stun-proto | ystreet | 2026-11-09 | 2026-12-22 | messages of the call relay (D-083). 2.0.6 came out on the day of the check and was left out for that reason; its source is the same. Reading packets uses no unsafe code |
 
 ### Native desktop app (`apps/native`, own `Cargo.lock`)
 
-The window brings about 400 more crates than the core has. `cargo deny` checks them
+The window and the calls bring about 480 more crates than the core has. `cargo deny` checks them
 (`apps/native/deny.toml`); **`cargo vet` does not cover them yet**, and `gpui-kit` 1.1.0 was only a
 day old when it was added. This is the largest open supply-chain risk of the project.
 
@@ -79,6 +80,20 @@ day old when it was added. This is the largest open supply-chain risk of the pro
 | tray-icon | 0.28.0 | MIT OR Apache-2.0 | https://github.com/tauri-apps/tray-icon | tauri-bot (tauri-apps) | 2026-12-03 | 2026-12-22 | the same on Windows only |
 | raw-window-handle | 0.6.2 | MIT OR Apache-2.0 OR Zlib | https://github.com/rust-windowing/raw-window-handle | Lokathor | 2024-05-17 | 2026-12-22 | names the window for `apps/native/capture` (Windows, D-082) |
 | windows-sys | 0.61.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | kennykerr | 2025-10-06 | 2026-12-22 | the one call that blocks recordings (Windows, D-082) |
+| str0m | 0.26.0 | MIT OR Apache-2.0 | https://github.com/algesten/str0m | algesten, xnorpx | 2026-11-22 | 2026-12-22 | the WebRTC connection of calls (D-084) |
+| opus | 0.4.0 | MIT/Apache-2.0 | https://github.com/SpaceManiac/opus-rs | SpaceManiac | 2026-08-23 | 2026-12-22 | voice codec, wraps libopus |
+| sonora | 0.3.0 | BSD-3-Clause | https://github.com/dignifiedquire/sonora | dignifiedquire | 2026-11-07 | 2026-12-22 | echo, loudness and light noise suppression |
+| nnnoiseless | 0.5.2 | BSD-3-Clause | https://github.com/jneem/nnnoiseless | jneem | 2025-12-18 | 2026-12-22 | strong noise suppression (RNNoise in Rust) |
+| cpal | 0.18.2 | Apache-2.0 | https://github.com/RustAudio/cpal | tomaka, github:rustaudio:cpal-maintainers | 2026-08-16 | 2026-12-22 | microphone and speakers |
+| nokhwa | 0.10.11 | Apache-2.0 | https://github.com/l1npengtul/nokhwa | l1npengfih | 2026-05-15 | 2026-12-22 | camera |
+| windows-capture | 2.0.1 | MIT | https://github.com/NiiightmareXD/windows-capture | NiiightmareXD | 2026-08-08 | 2026-12-22 | screen on Windows |
+| if-addrs | 0.15.0 | MIT OR BSD-3-Clause | https://github.com/messense/if-addrs | messense | 2026-02-08 | 2026-12-22 | own addresses for direct calls |
+| fast_image_resize | 6.2.0 | MIT OR Apache-2.0 | https://github.com/cykooz/fast_image_resize | Cykooz | 2026-11-20 | 2026-12-22 | sizes of pictures |
+| zune-jpeg | 0.5.17 | MIT OR Apache-2.0 OR Zlib | https://github.com/etemesi254/zune-image | etemesi254 | 2026-12-16 | 2026-12-22 | pictures of the own camera |
+| pipewire | 0.10.1 | MIT | https://gitlab.freedesktop.org/pipewire/pipewire-rs | ford-prefect, gdesmott, wtay, tom-a-wagner, dimtpap, gkiagia | 2026-08-19 | 2026-12-22 | screen on Linux (`flink-screen` only) |
+| ashpd | 0.14.3 | MIT | https://github.com/bilelmoussaoui/ashpd | bilelmoussaoui | 2026-11-21 | 2026-12-22 | the system's question which screen to share (`flink-screen` only) |
+| x11rb | 0.13.2 | MIT OR Apache-2.0 | https://github.com/psychon/x11rb | psychon | 2025-08-29 | 2026-12-22 | screen on X11 without a portal (`flink-screen` only) |
+| libvpx (C) | 1.17.0 | BSD-3-Clause | https://github.com/webmproject/libvpx | WebM project | - | 2026-12-22 | VP8; built from the release archive, SHA-256 pinned in `scripts/vpx.sh` |
 
 ## npm (development only)
 
@@ -102,4 +117,3 @@ day old when it was added. This is the largest open supply-chain risk of the pro
 | b3sum | 1.8.9 (crates.io, BLAKE3-team/BLAKE3, CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception, published 2026-12-01) | 2026-12-17 | BLAKE3 hashes of release artifacts in scripts/reproducible_build.sh (build tool, not linked into Flink) |
 | Playwright + Chromium | preinstalled in the build container | 2026-12-17 | browser test of the web UI (scripts/ui_browser_test.mjs); not a project dependency |
 | protoc | 3.21.12 (Ubuntu 24.04 package) | 2026-12-17 | needed by libsignal's prost-build step |
-| coturn | deployment only | - | TURN server, not part of the code base |

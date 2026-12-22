@@ -120,11 +120,8 @@ unsafe extern "C" {
     pub fn vpx_codec_destroy(ctx: *mut vpx_codec_ctx_t) -> vpx_codec_err_t;
 }
 unsafe extern "C" {
-    pub fn vpx_codec_control_(
-        ctx: *mut vpx_codec_ctx_t,
-        ctrl_id: ::core::ffi::c_int,
-        ...
-    ) -> vpx_codec_err_t;
+    pub fn vpx_codec_control_(ctx: *mut vpx_codec_ctx_t, ctrl_id: ::core::ffi::c_int, ...)
+    -> vpx_codec_err_t;
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -404,10 +401,7 @@ unsafe extern "C" {
     ) -> vpx_codec_err_t;
 }
 unsafe extern "C" {
-    pub fn vpx_codec_get_frame(
-        ctx: *mut vpx_codec_ctx_t,
-        iter: *mut vpx_codec_iter_t,
-    ) -> *mut vpx_image_t;
+    pub fn vpx_codec_get_frame(ctx: *mut vpx_codec_ctx_t, iter: *mut vpx_codec_iter_t) -> *mut vpx_image_t;
 }
 unsafe extern "C" {
     pub fn vpx_codec_vp8_dx() -> *const vpx_codec_iface;

@@ -2,7 +2,7 @@
 //! out the loudness. Everything is computed on this device.
 use nnnoiseless::DenoiseState;
 use sonora::config::{
-    AdaptiveDigital,     EchoCanceller, GainController2, HighPassFilter, NoiseSuppression, NoiseSuppressionLevel,
+    AdaptiveDigital, EchoCanceller, GainController2, HighPassFilter, NoiseSuppression, NoiseSuppressionLevel,
 };
 use sonora::{AudioProcessing, Config, StreamConfig};
 
@@ -99,9 +99,7 @@ impl Cleaner {
     /// What the speakers are about to play, so that its echo can be recognised.
     pub fn played(&mut self, sound: &[f32; STEP]) {
         let mut unused = [0.0; STEP];
-        let _ = self
-            .echo
-            .process_render_f32(&[sound], &mut [&mut unused[..]]);
+        let _ = self.echo.process_render_f32(&[sound], &mut [&mut unused[..]]);
     }
 
     /// Cleans one step of the microphone.
@@ -141,7 +139,11 @@ impl Voice {
         }
         let target = if self.open > 0 { 1.0 } else { CLOSED };
         // Opens within 5 ms, closes within 100 ms: no clicks.
-        let step = if target > self.gain { 1.0 / 240.0 } else { -1.0 / 4800.0 };
+        let step = if target > self.gain {
+            1.0 / 240.0
+        } else {
+            -1.0 / 4800.0
+        };
         for (to, from) in sound.iter_mut().zip(out) {
             self.gain = (self.gain + step).clamp(CLOSED, 1.0);
             if (step > 0.0 && self.gain > target) || (step < 0.0 && self.gain < target) {

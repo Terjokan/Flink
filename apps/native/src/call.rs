@@ -71,9 +71,31 @@ pub struct Talk {
     pub large: bool,
 }
 
+/// What a button in a call says with its colour.
+#[derive(Clone, Copy)]
+enum Shows {
+    /// Green: on.
+    Live,
+    /// Red: silenced.
+    Muted,
+    /// Grey: not in use.
+    Off,
+    /// Violet: the noise filter works.
+    Filter,
+    End,
+}
+
+fn pick(yes: bool, a: &'static str, b: &'static str) -> &'static str {
+    if yes { a } else { b }
+}
+
 fn key(v: &Value) -> Option<Key> {
     let secret = BASE64.decode(text(v, "secret").as_bytes()).ok()?;
-    let number = |k: &str| v.get(k).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
+    let number = |k: &str| {
+        v.get(k)
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+    };
     Some(Key {
         index: number("senderIndex")?,
         generation: number("generation")?,
@@ -86,10 +108,14 @@ fn relays(v: &Value) -> Vec<Relay> {
         Some(Relay {
             host: text(r, "host"),
             port: u16::try_from(r.get("port")?.as_u64()?).ok()?,
-            ticket: Ticket { username: text(r, "username"), password: text(r, "credential") },
+            ticket: Ticket {
+                username: text(r, "username"),
+                password: text(r, "credential"),
+            },
         })
     };
-    v.as_array().map_or_default(|a| a.iter().filter_map(one).collect())
+    v.as_array()
+        .map_or_default(|a| a.iter().filter_map(one).collect())
 }
 
 impl Talk {
@@ -188,7 +214,13 @@ impl Flink {
                 if app.talk.is_none() {
                     app.say(t("call.relay_needs_turn"));
                 }
-                app.call("call_hangup", json!({ "callId": id }), window, cx, |_, _, _, _| {});
+                app.call(
+                    "call_hangup",
+                    json!({ "callId": id }),
+                    window,
+                    cx,
+                    |_, _, _, _| {},
+                );
                 return;
             }
             let mut talk = Talk::new(id, peer, State::Outgoing);
@@ -208,18 +240,32 @@ impl Flink {
         let (id, peer) = (talk.id.clone(), talk.peer.clone());
         let relay_only = offer.relay_only || self.setting("hide_my_ip") == "1";
         self.open_talk(&peer, window, cx);
-        self.call("call_relays", json!({ "callId": id }), window, cx, move |app, v, window, cx| {
-            if app.talk.as_ref().is_none_or(|c| c.id != id) {
-                return;
-            }
-            let relays = relays(&v.unwrap_or_default());
-            let theirs = key(&offer.key);
-            let (Some(theirs), false) = (theirs, relay_only && relays.is_empty()) else {
-                app.say(t("call.relay_needs_turn"));
-                return app.end_call(true, window, cx);
-            };
-            app.run_engine(None, Some((offer.sdp, theirs)), relays, relay_only, camera, window, cx);
-        });
+        self.call(
+            "call_relays",
+            json!({ "callId": id }),
+            window,
+            cx,
+            move |app, v, window, cx| {
+                if app.talk.as_ref().is_none_or(|c| c.id != id) {
+                    return;
+                }
+                let relays = relays(&v.unwrap_or_default());
+                let theirs = key(&offer.key);
+                let (Some(theirs), false) = (theirs, relay_only && relays.is_empty()) else {
+                    app.say(t("call.relay_needs_turn"));
+                    return app.end_call(true, window, cx);
+                };
+                app.run_engine(
+                    None,
+                    Some((offer.sdp, theirs)),
+                    relays,
+                    relay_only,
+                    camera,
+                    window,
+                    cx,
+                );
+            },
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -236,11 +282,22 @@ impl Flink {
         let (noise, devices) = (self.noise(), self.devices());
         let Some(talk) = self.talk.as_mut() else { return };
         let mut call_id = [0; 16];
-        if data_encoding::HEXLOWER.decode_mut(talk.id.as_bytes(), &mut call_id).is_err() {
+        if data_encoding::HEXLOWER
+            .decode_mut(talk.id.as_bytes(), &mut call_id)
+            .is_err()
+        {
             return self.end_call(true, window, cx);
         }
-        let options =
-            Options { call_id, own_key, offer, relays, relay_only, camera, noise, devices };
+        let options = Options {
+            call_id,
+            own_key,
+            offer,
+            relays,
+            relay_only,
+            camera,
+            noise,
+            devices,
+        };
         let (to, happened) = unbounded_channel();
         let engine = Call::start(options, move |h| drop(to.send(h)));
         for c in talk.early.drain(..) {
@@ -251,7 +308,7 @@ impl Flink {
         talk.outbox = Some(outbox);
         let id = talk.id.clone();
         Self::listen(id.clone(), happened, window, cx);
-        self.send_signals(id, signals, window, cx);
+        Self::send_signals(id, signals, window, cx);
         cx.notify();
     }
 
@@ -275,7 +332,6 @@ impl Flink {
     }
 
     fn send_signals(
-        &self,
         id: String,
         mut signals: UnboundedReceiver<(&'static str, Value, Then)>,
         window: &mut Window,
@@ -283,10 +339,14 @@ impl Flink {
     ) {
         cx.spawn_in(window, async move |this, cx| {
             while let Some((cmd, req, then)) = signals.recv().await {
-                let Ok(sent) = this.update(cx, |app, _| app.core_call(cmd, req)) else { return };
+                let Ok(sent) = this.update(cx, |app, _| app.core_call(cmd, req)) else {
+                    return;
+                };
                 let answer = sent.await;
                 let _ = this.update_in(cx, |app, window, cx| {
-                    let Some(talk) = app.talk.as_ref().filter(|c| c.id == id) else { return };
+                    let Some(talk) = app.talk.as_ref().filter(|c| c.id == id) else {
+                        return;
+                    };
                     match (answer, then) {
                         (Ok(v), Then::OwnKey) => {
                             if let Some(k) = key(&v) {
@@ -367,7 +427,9 @@ impl Flink {
                     View::Theirs => talk.their_media & CAMERA != 0,
                     View::TheirScreen => talk.their_media & SCREEN != 0,
                 };
-                if let (Some(new), Some(place)) = (new.filter(|_| shown), talk.pictures.get_mut(view as usize)) {
+                if let (Some(new), Some(place)) =
+                    (new.filter(|_| shown), talk.pictures.get_mut(view as usize))
+                {
                     Self::forget(place, window, cx);
                     *place = Some(new);
                 }
@@ -417,7 +479,10 @@ impl Flink {
                 }
             }
             "media" => {
-                talk.their_media = e.get("media").and_then(Value::as_u64).map_or(0, |m| (m & 7) as u32);
+                talk.their_media = e
+                    .get("media")
+                    .and_then(Value::as_u64)
+                    .map_or(0, |m| (m & 7) as u32);
                 for (bit, view) in [(CAMERA, View::Theirs), (SCREEN, View::TheirScreen)] {
                     if talk.their_media & bit == 0 {
                         Self::forget(&mut talk.pictures[view as usize], window, cx);
@@ -478,7 +543,13 @@ impl Flink {
             window.toggle_fullscreen();
         }
         if tell {
-            self.call("call_hangup", json!({ "callId": talk.id }), window, cx, |_, _, _, _| {});
+            self.call(
+                "call_hangup",
+                json!({ "callId": talk.id }),
+                window,
+                cx,
+                |_, _, _, _| {},
+            );
         }
         cx.notify();
     }
@@ -489,7 +560,11 @@ impl Flink {
         // The clock on the stage.
         cx.notify();
         if matches!(talk.state, State::Incoming | State::Outgoing) && talk.since.elapsed() > RINGS {
-            let key = if talk.incoming() { "call.missed" } else { "call.no_answer" };
+            let key = if talk.incoming() {
+                "call.missed"
+            } else {
+                "call.no_answer"
+            };
             let name = talk.peer.clone();
             let name = self.name_of(&name);
             self.say(tf(key, &[("name", &name)]));
@@ -502,7 +577,11 @@ impl Flink {
     }
 
     fn open_talk(&mut self, peer: &str, window: &mut Window, cx: &mut Cx) {
-        let page = Page::Chat { id: peer.to_owned(), name: self.name_of(peer), group: false };
+        let page = Page::Chat {
+            id: peer.to_owned(),
+            name: self.name_of(peer),
+            group: false,
+        };
         if self.page != page {
             self.show(page, window, cx);
         }
@@ -513,9 +592,9 @@ impl Flink {
         let l = self.look;
         let one = |id: &'static str, picture: &str, label: &str, camera: bool| {
             let peer = peer.to_owned();
-            crate::look::icon_button(l, id, picture, t(label)).on_click(cx.listener(
-                move |app, _, window, cx| app.start_call(peer.clone(), camera, window, cx),
-            ))
+            crate::look::icon_button(l, id, picture, t(label)).on_click(
+                cx.listener(move |app, _, window, cx| app.start_call(peer.clone(), camera, window, cx)),
+            )
         };
         row()
             .gap_1()
@@ -523,61 +602,104 @@ impl Flink {
             .child(one("call-video", "video", "action.video_call", true))
     }
 
-    fn round(&self, id: &'static str, picture: &str, label: &str, on: Option<bool>) -> Stateful<Div> {
-        let l = self.look;
-        let (bg, over, fg) = match on {
-            Some(true) => (white(), white().opacity(0.85), black()),
-            Some(false) => (l.active, l.hover, l.fg),
-            None => (l.bad_fill, l.bad_fill.opacity(0.85), white()),
+    /// A round button with its state below. Everything is said three times, by colour, picture
+    /// and word: nobody should have to guess whether they are heard or seen.
+    fn round(id: &'static str, picture: &str, label: &str, shows: Shows, state: &str) -> Stateful<Div> {
+        let (bg, word): (Hsla, Hsla) = match shows {
+            Shows::Live => (rgb(0x1f_9254).into(), rgb(0x5f_dc9f).into()),
+            Shows::Muted => (rgb(0xd8_3a46).into(), rgb(0xff_8f95).into()),
+            Shows::Off => (rgb(0x3a_3d4a).into(), rgb(0xa8_acb8).into()),
+            Shows::Filter => (rgb(0x51_60e6).into(), rgb(0xb3_bbff).into()),
+            Shows::End => (rgb(0xd8_3a46).into(), white()),
         };
         let label: SharedString = t(label).into();
-        row()
+        column()
             .id(id)
             .role(Role::Button)
             .aria_label(label.clone())
             .tab_index(0)
-            .focus_visible(|s| s.border_color(l.accent_text))
+            .group(id)
+            .rounded_lg()
             .border_2()
             .border_color(transparent_black())
+            .focus_visible(|s| s.border_color(white()))
             .flex_none()
-            .justify_center()
-            .size_11()
-            .rounded_full()
+            .items_center()
+            .gap_1()
+            .w(rems(5.25))
             .cursor_pointer()
-            .bg(bg)
-            .hover(|s| s.bg(over))
             .tooltip(move |_, cx| {
-                let label = label.clone();
+                let (l, label) = (Look::new(true), label.clone());
                 cx.new(|_| crate::look::Tip { l, label }).into()
             })
-            .child(icon(picture, fg))
+            .child(
+                row()
+                    .justify_center()
+                    .h_11()
+                    .map(|d| {
+                        if matches!(shows, Shows::End) {
+                            d.w_16()
+                        } else {
+                            d.w_11()
+                        }
+                    })
+                    .rounded_full()
+                    .bg(bg)
+                    .group_hover(id, move |s| s.bg(bg.opacity(0.8)))
+                    .child(icon(picture, white())),
+            )
+            .child(div().text_xs().text_color(word).child(t(state)))
     }
 
     fn controls(&self, talk: &Talk, cx: &mut Cx) -> Div {
         let on = |bit: u32| talk.media & bit != 0;
         let (microphone, camera, screen, deaf) = (on(MICROPHONE), on(CAMERA), on(SCREEN), talk.deaf);
         let quiet = self.noise() != Noise::Off;
-        let pick = |yes: bool, a: &'static str, b: &'static str| if yes { a } else { b };
+        let live = |yes: bool| if yes { Shows::Live } else { Shows::Off };
+        let voice = |yes: bool| if yes { Shows::Live } else { Shows::Muted };
         row()
             .flex_none()
+            .flex_wrap()
             .justify_center()
-            .gap_2()
-            .p_3()
+            .gap_1()
+            .p_2()
             .child(
-                self.round(
+                Self::round(
                     "call-mic",
                     pick(microphone, "mic", "mic-off"),
                     pick(microphone, "action.mute", "action.unmute"),
-                    Some(!microphone),
+                    voice(microphone),
+                    pick(microphone, "call.state_mic_on", "call.state_mic_off"),
                 )
                 .on_click(cx.listener(move |app, _, _, _| app.order_call(Order::Microphone(!microphone)))),
             )
             .child(
-                self.round(
+                Self::round(
+                    "call-camera",
+                    pick(camera, "video", "video-off"),
+                    pick(camera, "action.camera_off", "action.camera_on"),
+                    live(camera),
+                    pick(camera, "call.state_camera_on", "call.state_camera_off"),
+                )
+                .on_click(cx.listener(move |app, _, _, _| app.order_call(Order::Camera(!camera)))),
+            )
+            .child(
+                Self::round(
+                    "call-screen",
+                    pick(screen, "screen", "screen-off"),
+                    pick(screen, "action.screen_off", "action.screen_on"),
+                    live(screen),
+                    pick(screen, "call.state_screen_on", "call.state_screen_off"),
+                )
+                .on_click(cx.listener(move |app, _, _, _| app.order_call(Order::Screen(!screen)))),
+            )
+            .child(
+                Self::round(
                     "call-deaf",
                     pick(deaf, "headphones-off", "headphones"),
                     pick(deaf, "action.undeafen", "action.deafen"),
-                    Some(deaf),
+                    voice(!deaf),
+                    pick(deaf, "call.state_sound_off", "call.state_sound_on"),
                 )
                 .on_click(cx.listener(move |app, _, _, cx| {
                     app.order_call(Order::Deaf(!deaf));
@@ -588,29 +710,12 @@ impl Flink {
                 })),
             )
             .child(
-                self.round(
-                    "call-camera",
-                    pick(camera, "video", "video-off"),
-                    pick(camera, "action.camera_off", "action.camera_on"),
-                    Some(camera),
-                )
-                .on_click(cx.listener(move |app, _, _, _| app.order_call(Order::Camera(!camera)))),
-            )
-            .child(
-                self.round(
-                    "call-screen",
-                    "screen",
-                    pick(screen, "action.screen_off", "action.screen_on"),
-                    Some(screen),
-                )
-                .on_click(cx.listener(move |app, _, _, _| app.order_call(Order::Screen(!screen)))),
-            )
-            .child(
-                self.round(
+                Self::round(
                     "call-noise",
                     "noise",
                     pick(quiet, "action.noise_off", "action.noise_on"),
-                    Some(quiet),
+                    if quiet { Shows::Filter } else { Shows::Off },
+                    pick(quiet, "call.state_noise_on", "call.state_noise_off"),
                 )
                 .on_click(cx.listener(move |app, _, window, cx| {
                     app.save_setting("call_noise", pick(quiet, "off", "strong"), window, cx);
@@ -618,8 +723,14 @@ impl Flink {
                 })),
             )
             .child(
-                self.round("call-end", "phone-off", "action.hang_up", None)
-                    .on_click(cx.listener(|app, _, window, cx| app.end_call(true, window, cx))),
+                Self::round(
+                    "call-end",
+                    "phone-off",
+                    "action.hang_up",
+                    Shows::End,
+                    "action.hang_up",
+                )
+                .on_click(cx.listener(|app, _, window, cx| app.end_call(true, window, cx))),
             )
     }
 
@@ -635,8 +746,14 @@ impl Flink {
         let picture = |v: View| talk.pictures.get(v as usize).cloned().flatten();
         let waiting = !matches!(talk.state, State::Connected | State::Interrupted);
         let them = || {
-            tile(picture(View::Theirs), &name, &talk.peer, talk.talking.1, talk.their_media & MICROPHONE == 0)
-                .when(waiting, |d| d.opacity(0.6))
+            tile(
+                picture(View::Theirs),
+                &name,
+                &talk.peer,
+                talk.talking.1,
+                talk.their_media & MICROPHONE == 0,
+            )
+            .when(waiting, |d| d.opacity(0.6))
         };
         let me = || {
             tile(
@@ -650,7 +767,16 @@ impl Flink {
         let tiles = if let Some(screen) = picture(View::TheirScreen) {
             div()
                 .flex()
-                .child(tile(Some(screen), &tf("call.screen_of", &[("name", &name)]), "", false, false).flex_1())
+                .child(
+                    tile(
+                        Some(screen),
+                        &tf("call.screen_of", &[("name", &name)]),
+                        "",
+                        false,
+                        false,
+                    )
+                    .flex_1(),
+                )
                 .child(
                     column()
                         .flex_none()
@@ -679,7 +805,11 @@ impl Flink {
                             .min_w_0()
                             .text_sm()
                             .text_color(rgb(0xc8_ccd6))
-                            .child(format!("{} · {}", tf("call.title", &[("name", &name)]), talk.status())),
+                            .child(format!(
+                                "{} · {}",
+                                tf("call.title", &[("name", &name)]),
+                                talk.status()
+                            )),
                     )
                     .when(talk.media & SCREEN != 0, |d| {
                         d.child(
@@ -688,7 +818,7 @@ impl Flink {
                                 .px_2()
                                 .py_0p5()
                                 .rounded_full()
-                                .bg(self.look.bad_fill)
+                                .bg(rgb(0x1f_9254))
                                 .text_xs()
                                 .child(icon("screen", white()).size_3p5())
                                 .child(t("call.sharing")),
@@ -720,7 +850,10 @@ impl Flink {
 
     /// The call above its chat.
     pub fn call_in_chat(&self, peer: &str, cx: &mut Cx) -> Option<Div> {
-        let talk = self.talk.as_ref().filter(|c| c.peer == peer && !c.incoming() && !c.large)?;
+        let talk = self
+            .talk
+            .as_ref()
+            .filter(|c| c.peer == peer && !c.incoming() && !c.large)?;
         Some(self.stage(talk, cx).flex_none().h(relative(0.58)))
     }
 
@@ -766,6 +899,13 @@ impl Flink {
                         )
                         .on_click(cx.listener(move |app, _, window, cx| app.open_talk(&peer, window, cx))),
                 )
+                .when(talk.media & SCREEN != 0, |d| d.child(icon("screen", l.good)))
+                .when(talk.media & CAMERA != 0, |d| d.child(icon("video", l.good)))
+                .child(if talk.media & MICROPHONE != 0 {
+                    icon("mic", l.good)
+                } else {
+                    icon("mic-off", l.bad)
+                })
                 .child(
                     crate::look::icon_button(l, "call-bar-end", "phone-off", t("action.hang_up"))
                         .on_click(cx.listener(|app, _, window, cx| app.end_call(true, window, cx))),
@@ -779,9 +919,8 @@ impl Flink {
         let talk = self.talk.as_ref().filter(|c| c.incoming())?;
         let name = self.name_of(&talk.peer);
         let answer = |id: &'static str, picture: &'static str, label: &str, camera: bool| {
-            icon_label(l, id, Some(picture), t(label), Kind::Primary).on_click(
-                cx.listener(move |app, _, window, cx| app.answer_call(camera, window, cx)),
-            )
+            icon_label(l, id, Some(picture), t(label), Kind::Primary)
+                .on_click(cx.listener(move |app, _, window, cx| app.answer_call(camera, window, cx)))
         };
         Some(
             row()
@@ -795,12 +934,16 @@ impl Flink {
                         .items_center()
                         .gap_4()
                         .p_8()
-                        .max_w(rems(36.))
+                        .max_w(rems(42.))
                         .rounded_2xl()
                         .bg(l.raised)
                         .shadow_lg()
                         .child(avatar(&name, &talk.peer, 5.5))
-                        .child(strong(tf("call.incoming_text", &[("name", &name)])).text_xl().text_center())
+                        .child(
+                            strong(tf("call.incoming_text", &[("name", &name)]))
+                                .text_xl()
+                                .text_center(),
+                        )
                         .child(hint(l, t("call.incoming_hint")).text_center())
                         .child(
                             row()
@@ -824,7 +967,10 @@ impl Flink {
 fn tile(picture: Option<Arc<RenderImage>>, name: &str, id: &str, talks: bool, muted: bool) -> Div {
     let green: Hsla = Look::new(true).good;
     let inside = match picture {
-        Some(p) => img(ImageSource::Render(p)).size_full().object_fit(ObjectFit::Contain).into_any_element(),
+        Some(p) => img(ImageSource::Render(p))
+            .size_full()
+            .object_fit(ObjectFit::Contain)
+            .into_any_element(),
         None => avatar(name, id, 5.).into_any_element(),
     };
     row()
@@ -849,7 +995,11 @@ fn tile(picture: Option<Arc<RenderImage>>, name: &str, id: &str, talks: bool, mu
                 .px_2()
                 .py_0p5()
                 .rounded_md()
-                .bg(black().opacity(0.6))
+                .bg(if muted {
+                    rgb(0xd8_3a46).into()
+                } else {
+                    black().opacity(0.6)
+                })
                 .text_xs()
                 .when(muted, |d| d.child(icon("mic-off", white()).size_3p5()))
                 .child(div().min_w_0().truncate().child(name.to_owned())),

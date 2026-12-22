@@ -7,7 +7,13 @@
     clippy::many_single_char_names
 )]
 
-#[allow(non_camel_case_types, non_upper_case_globals, dead_code, clippy::all, clippy::pedantic)]
+#[allow(
+    non_camel_case_types,
+    non_upper_case_globals,
+    dead_code,
+    clippy::all,
+    clippy::pedantic
+)]
 mod sys;
 
 use std::ffi::{c_int, c_long, c_uint};
@@ -27,7 +33,11 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 
 fn check(code: sys::vpx_codec_err_t) -> Result<(), Error> {
-    if code == sys::VPX_CODEC_OK { Ok(()) } else { Err(Error(code)) }
+    if code == sys::VPX_CODEC_OK {
+        Ok(())
+    } else {
+        Err(Error(code))
+    }
 }
 
 const BAD_PARAMETER: Error = Error(8);
@@ -84,7 +94,11 @@ impl Encoder {
         let cores = std::thread::available_parallelism().map_or(1, usize::from);
         cfg.g_w = width as c_uint;
         cfg.g_h = height as c_uint;
-        cfg.g_threads = if width * height < 640 * 480 { 1 } else { cores.div_ceil(3).min(4) as c_uint };
+        cfg.g_threads = if width * height < 640 * 480 {
+            1
+        } else {
+            cores.div_ceil(3).min(4) as c_uint
+        };
         // Milliseconds.
         cfg.g_timebase = sys::vpx_rational { num: 1, den: 1000 };
         cfg.g_error_resilient = sys::VPX_ERROR_RESILIENT_DEFAULT;
@@ -157,7 +171,11 @@ impl Encoder {
         let duration = (at - self.time).clamp(1, 1000);
         self.time = at;
         let mut img = MaybeUninit::<sys::vpx_image_t>::zeroed();
-        let flags = if key { c_long::from(sys::VPX_EFLAG_FORCE_KF.cast_signed()) } else { 0 };
+        let flags = if key {
+            c_long::from(sys::VPX_EFLAG_FORCE_KF.cast_signed())
+        } else {
+            0
+        };
         // SAFETY: `img` describes `p`, which holds width * height * 3 / 2 bytes with even
         // sides (kept by `I420`), and stays borrowed during the call. The encoder only reads it.
         // The packets point into the context and are copied before the next call.
@@ -183,13 +201,17 @@ impl Encoder {
             ))?;
             let mut iter = ptr::null();
             let mut out: Option<Frame> = None;
-            while let Some(packet) = sys::vpx_codec_get_cx_data(&raw mut *self.ctx.0, &raw mut iter).as_ref() {
+            while let Some(packet) = sys::vpx_codec_get_cx_data(&raw mut *self.ctx.0, &raw mut iter).as_ref()
+            {
                 if packet.kind != sys::VPX_CODEC_CX_FRAME_PKT {
                     continue;
                 }
                 let f = packet.data.frame;
                 let bytes = std::slice::from_raw_parts(f.buf.cast::<u8>(), f.sz);
-                let frame = out.get_or_insert_with(|| Frame { data: Vec::new(), key: false });
+                let frame = out.get_or_insert_with(|| Frame {
+                    data: Vec::new(),
+                    key: false,
+                });
                 frame.data.extend_from_slice(bytes);
                 frame.key |= f.flags & sys::VPX_FRAME_IS_KEY != 0;
             }
@@ -203,7 +225,11 @@ pub struct Decoder(Context);
 impl Decoder {
     pub fn new() -> Result<Self, Error> {
         let mut raw = Box::new(MaybeUninit::<sys::vpx_codec_ctx_t>::zeroed());
-        let cfg = sys::vpx_codec_dec_cfg_t { threads: 2, w: 0, h: 0 };
+        let cfg = sys::vpx_codec_dec_cfg_t {
+            threads: 2,
+            w: 0,
+            h: 0,
+        };
         // SAFETY: as in `Encoder::new`.
         unsafe {
             check(sys::vpx_codec_dec_init_ver(
@@ -235,13 +261,22 @@ impl Decoder {
         // SAFETY: pointer and length belong to `frame`. The picture belongs to the context
         // until the next call and is copied here, row by row, within the sizes it states.
         unsafe {
-            check(sys::vpx_codec_decode(&raw mut *self.0.0, frame.as_ptr(), len, ptr::null_mut(), 0))?;
+            check(sys::vpx_codec_decode(
+                &raw mut *self.0.0,
+                frame.as_ptr(),
+                len,
+                ptr::null_mut(),
+                0,
+            ))?;
             let mut iter = ptr::null();
             let Some(img) = sys::vpx_codec_get_frame(&raw mut *self.0.0, &raw mut iter).as_ref() else {
                 return Ok(None);
             };
             let (width, height) = (img.d_w as usize, img.d_h as usize);
-            if img.fmt != sys::VPX_IMG_FMT_I420 || !(16..=MAX_SIDE).contains(&width) || !(16..=MAX_SIDE).contains(&height) {
+            if img.fmt != sys::VPX_IMG_FMT_I420
+                || !(16..=MAX_SIDE).contains(&width)
+                || !(16..=MAX_SIDE).contains(&height)
+            {
                 return Err(BAD_PARAMETER);
             }
             let mut out = I420::new(width, height);
@@ -286,7 +321,12 @@ mod tests {
                 assert_eq!(frame.data[0] & 1 == 0, frame.key);
                 let got = decoder.decode(&frame.data)?.ok_or(BAD_PARAMETER)?;
                 assert_eq!((got.width(), got.height()), (320, 240));
-                let wrong: u64 = p.data().iter().zip(got.data()).map(|(a, b)| u64::from(a.abs_diff(*b))).sum();
+                let wrong: u64 = p
+                    .data()
+                    .iter()
+                    .zip(got.data())
+                    .map(|(a, b)| u64::from(a.abs_diff(*b)))
+                    .sum();
                 assert!(wrong / (p.data().len() as u64) < 8, "{wrong}");
             }
             encoder.set_bitrate(300)?;

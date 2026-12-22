@@ -6,8 +6,9 @@ directly between devices or through encrypted mailboxes held by other nodes.
 
 **Status: not release-ready.** See [docs/FINAL_REPORT.md](docs/FINAL_REPORT.md) for what
 works, what does not, and what was never tested. In short: the desktop and Android apps can
-create an account, add contacts by invite link, chat 1:1 and in groups and send files. The
-desktop app cannot make calls yet. The browser app has no networking yet. No production
+create an account, add contacts by invite link, chat 1:1 and in groups, send files, and call
+each other with camera, shared screen and noise suppression (calls were never tried between two
+real computers). The browser app has no networking yet. No production
 release keys exist, so no update can be accepted until nine people have created them
 ([KEY_HOLDER_GUIDE](docs/KEY_HOLDER_GUIDE.md)).
 
@@ -25,8 +26,8 @@ This checks what is missing (and offers to install it), builds Flink and opens i
 3. Copy the invite link and send it. Your friend picks **A friend invited me** and pastes it.
    The link brings the server address along, so there is nothing else to set up.
 
-This works at once in the same home network. For friends elsewhere, forward one TCP port in
-your router and enter your public address under Settings > Connection, or run a server on a
+This works at once in the same home network. For friends elsewhere, forward one port
+(TCP for messages, UDP for calls) in your router and enter your public address under Settings > Connection, or run a server on a
 machine that is always on:
 
 ```bash
@@ -49,10 +50,23 @@ Copy `Flink-server-<version>-linux-x86_64` and `install_server.sh` (both made by
 sudo bash install_server.sh --host chat.example.org
 ```
 
-Open TCP port 4001 there, then paste the printed address in Flink under Settings > Connection.
+Open port 4001 there, TCP for messages and UDP for calls, then paste the printed address in Flink under Settings > Connection.
 The server keeps waiting messages on disk and cannot read them. It updates itself with the same
 five signatures as the apps; `--no-auto-update` turns that off. Run the script with `--help` for
 all options, including how to remove the server.
+
+### Calls
+
+- 1:1 calls with voice, camera and shared screen, between the desktop apps and Android. Phones can
+  watch a shared screen but not share their own.
+- **Noise suppression** lets only voices through: "strong" (a small neural network that runs on your
+  own computer), "light" or off. Settings > Calls also chooses microphone, speakers and camera. On
+  Android the phone's own filter is used.
+- In a call green means on, red and crossed out means muted, grey and crossed out means off, with
+  the state written below each button.
+- Two people behind routers reach each other through a Flink server, which cannot hear or see the
+  call. "Hide my IP address" sends every call that way.
+- Sharing the screen on Linux needs PipeWire; the system asks which screen or window to share.
 
 ### Privacy settings
 

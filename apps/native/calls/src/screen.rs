@@ -58,7 +58,9 @@ mod system {
     fn number(from: &mut impl Read) -> Option<usize> {
         let mut n = [0; 4];
         from.read_exact(&mut n).ok()?;
-        usize::try_from(u32::from_le_bytes(n)).ok().filter(|n| (16..=MAX_SIDE).contains(n))
+        usize::try_from(u32::from_le_bytes(n))
+            .ok()
+            .filter(|n| (16..=MAX_SIDE).contains(n))
     }
 
     pub fn start(
@@ -98,9 +100,15 @@ mod system {
                 let _ = c.kill();
                 c.wait().ok()?.code()
             });
-            ended(if code == Some(MISSING) { End::Missing } else { End::Stopped });
+            ended(if code == Some(MISSING) {
+                End::Missing
+            } else {
+                End::Stopped
+            });
         };
-        let _ = std::thread::Builder::new().name("flink-screen".into()).spawn(work);
+        let _ = std::thread::Builder::new()
+            .name("flink-screen".into())
+            .spawn(work);
         Running(child)
     }
 }
@@ -145,14 +153,20 @@ mod system {
             Ok(Self { picture, stop })
         }
 
-        fn on_frame_arrived(&mut self, frame: &mut Frame, control: InternalCaptureControl) -> Result<(), Failure> {
+        fn on_frame_arrived(
+            &mut self,
+            frame: &mut Frame,
+            control: InternalCaptureControl,
+        ) -> Result<(), Failure> {
             if self.stop.load(Ordering::Relaxed) {
                 control.stop();
                 return Ok(());
             }
             let mut b = frame.buffer()?;
             let (w, h, stride) = (b.width(), b.height(), b.row_pitch());
-            if let Some(p) = I420::from_rgba(w as usize, h as usize, stride as usize, false, b.as_raw_buffer()) {
+            if let Some(p) =
+                I420::from_rgba(w as usize, h as usize, stride as usize, false, b.as_raw_buffer())
+            {
                 (self.picture)(p);
             }
             Ok(())
@@ -194,7 +208,9 @@ mod system {
             }
             ended(End::Stopped);
         };
-        let _ = std::thread::Builder::new().name("flink-screen".into()).spawn(work);
+        let _ = std::thread::Builder::new()
+            .name("flink-screen".into())
+            .spawn(work);
         // A still screen gives no pictures, so the thread notices the end only with the next one.
         Running(stop)
     }

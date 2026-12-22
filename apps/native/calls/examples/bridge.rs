@@ -7,7 +7,9 @@ use flink_calls::{Call, Devices, Happening, Key, Noise, Options, Order, Secret};
 use serde_json::{Value, json};
 
 fn key(v: &Value) -> Key {
-    let secret = data_encoding::BASE64.decode(v["secret"].as_str().expect("secret").as_bytes()).expect("base64");
+    let secret = data_encoding::BASE64
+        .decode(v["secret"].as_str().expect("secret").as_bytes())
+        .expect("base64");
     let number = |k: &str| v[k].as_u64().and_then(|n| u32::try_from(n).ok()).expect("number");
     Key {
         index: number("senderIndex"),
@@ -22,10 +24,16 @@ fn text(v: &Value) -> String {
 
 fn main() {
     let mut lines = std::io::stdin().lock().lines().map_while(Result::ok);
-    let mut next = || lines.next().map(|l| serde_json::from_str::<Value>(&l).expect("json"));
+    let mut next = || {
+        lines
+            .next()
+            .map(|l| serde_json::from_str::<Value>(&l).expect("json"))
+    };
     let first = next().expect("start");
     let mut call_id = [0; 16];
-    data_encoding::HEXLOWER.decode_mut(text(&first["callId"]).as_bytes(), &mut call_id).expect("call id");
+    data_encoding::HEXLOWER
+        .decode_mut(text(&first["callId"]).as_bytes(), &mut call_id)
+        .expect("call id");
     let some = |v: &Value| (!v.is_null()).then(|| v.clone());
     let options = Options {
         call_id,

@@ -15,15 +15,17 @@ pub const FAKE: bool = cfg!(any(test, feature = "fake"));
 fn repeat(every: Duration, mut step: impl FnMut(usize) + Send + 'static) -> Running {
     let ended = Arc::new(AtomicBool::new(false));
     let stopped = ended.clone();
-    let _ = std::thread::Builder::new().name("flink-fake".into()).spawn(move || {
-        for n in 0.. {
-            if stopped.load(Ordering::Relaxed) {
-                return;
+    let _ = std::thread::Builder::new()
+        .name("flink-fake".into())
+        .spawn(move || {
+            for n in 0.. {
+                if stopped.load(Ordering::Relaxed) {
+                    return;
+                }
+                step(n);
+                std::thread::sleep(every);
             }
-            step(n);
-            std::thread::sleep(every);
-        }
-    });
+        });
     Running(ended)
 }
 
@@ -48,7 +50,8 @@ fn pattern(n: usize, width: usize, height: usize, ground: [u8; 4]) -> Option<I42
     let size = height / 5;
     let x = n * 6 % (width - size);
     for y in height / 3..height / 3 + size {
-        data.get_mut((y * width + x) * 4..(y * width + x + size) * 4)?.fill(240);
+        data.get_mut((y * width + x) * 4..(y * width + x + size) * 4)?
+            .fill(240);
     }
     I420::from_rgba(width, height, width * 4, false, &data)
 }

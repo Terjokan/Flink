@@ -66,7 +66,10 @@ impl Rate {
         }
         let (m1, m2) = ((c - a) * 0.5, (d - b) * 0.5);
         let (t2, t3) = (t * t, t * t * t);
-        (2.0 * t3 - 3.0 * t2 + 1.0) * b + (t3 - 2.0 * t2 + t) * m1 + (3.0 * t2 - 2.0 * t3) * c + (t3 - t2) * m2
+        (2.0 * t3 - 3.0 * t2 + 1.0) * b
+            + (t3 - 2.0 * t2 + t) * m1
+            + (3.0 * t2 - 2.0 * t3) * c
+            + (t3 - t2) * m2
     }
 }
 
@@ -78,8 +81,7 @@ struct Speaker {
 }
 
 fn names(devices: Result<impl Iterator<Item = Device>, cpal::Error>) -> Vec<String> {
-    let mut all: Vec<String> = devices
-        .map_or_default(|d| d.filter_map(|d| name(&d)).collect());
+    let mut all: Vec<String> = devices.map_or_default(|d| d.filter_map(|d| name(&d)).collect());
     all.dedup();
     all
 }
@@ -115,10 +117,14 @@ fn device(wanted: &str, input: bool) -> Option<Device> {
             return found;
         }
     }
-    if input { host.default_input_device() } else { host.default_output_device() }
+    if input {
+        host.default_input_device()
+    } else {
+        host.default_output_device()
+    }
 }
 
-/// 20 ms at once. Without a wish PulseAudio and PipeWire collect seconds of sound; Windows
+/// 20 ms at once. Without a wish `PulseAudio` and `PipeWire` collect seconds of sound; Windows
 /// always works in small steps.
 fn quick(mut c: StreamConfig) -> StreamConfig {
     if cfg!(target_os = "linux") {
@@ -247,7 +253,12 @@ impl Open {
         self.tried = None;
     }
 
-    fn keep(&mut self, open: impl FnOnce(&Arc<AtomicBool>) -> Option<Playing>, trouble: Trouble, tell: &Tell) {
+    fn keep(
+        &mut self,
+        open: impl FnOnce(&Arc<AtomicBool>) -> Option<Playing>,
+        trouble: Trouble,
+        tell: &Tell,
+    ) {
         if self.broken.swap(false, Ordering::Relaxed) {
             self.stream = None;
         }
@@ -338,13 +349,18 @@ impl Ring {
 /// Soft notes that fade out, then a pause.
 fn ring_sample(n: u32, for_us: bool) -> f32 {
     let t = (n % 144_000) as f32 / 48_000.0;
-    let notes: &[f32] = if for_us { &[659.3, 784.0, 987.8, 784.0, 659.3, 784.0] } else { &[440.0] };
+    let notes: &[f32] = if for_us {
+        &[659.3, 784.0, 987.8, 784.0, 659.3, 784.0]
+    } else {
+        &[440.0]
+    };
     let length = if for_us { 0.22 } else { 1.0 };
     let Some(pitch) = notes.get((t / length) as usize) else {
         return 0.0;
     };
     let at = t % length;
-    let wave = (at * pitch * std::f32::consts::TAU).sin() + (at * pitch * 2.0 * std::f32::consts::TAU).sin() * 0.2;
+    let wave =
+        (at * pitch * std::f32::consts::TAU).sin() + (at * pitch * 2.0 * std::f32::consts::TAU).sin() * 0.2;
     // No click at the start, silence at the end.
     let fade = (at * 100.0).min(1.0) * (1.0 - at / length);
     wave * fade * if for_us { 0.25 } else { 0.06 }
@@ -356,7 +372,11 @@ struct Speaks(u32);
 
 impl Speaks {
     fn step(&mut self, loud: f32) -> bool {
-        self.0 = if loud > SPEAKS { 30 } else { self.0.saturating_sub(1) };
+        self.0 = if loud > SPEAKS {
+            30
+        } else {
+            self.0.saturating_sub(1)
+        };
         self.0 > 0
     }
 }
@@ -382,8 +402,16 @@ fn work(
     // Without speakers sound is still taken out, at the pace of the clock.
     let mut silent_until = Instant::now();
     loop {
-        microphone.keep(|b| open_microphone(&devices.0, own, b), Trouble::NoMicrophone, tell);
-        output.keep(|b| open_speaker(&devices.1, &speaker, b), Trouble::NoSpeaker, tell);
+        microphone.keep(
+            |b| open_microphone(&devices.0, own, b),
+            Trouble::NoMicrophone,
+            tell,
+        );
+        output.keep(
+            |b| open_speaker(&devices.1, &speaker, b),
+            Trouble::NoSpeaker,
+            tell,
+        );
         match from.recv_timeout(Duration::from_millis(5)) {
             // The call is over when only our own sender is left; it says so with this.
             Ok(SoundOrder::Devices(m, s)) if m == END => {
@@ -481,7 +509,12 @@ mod tests {
 
     #[test]
     fn rates_keep_the_tone() {
-        for (from, to) in [(44_100u32, 48_000u32), (48_000, 44_100), (16_000, 48_000), (48_000, 48_000)] {
+        for (from, to) in [
+            (44_100u32, 48_000u32),
+            (48_000, 44_100),
+            (16_000, 48_000),
+            (48_000, 48_000),
+        ] {
             let mut rate = Rate::new(from, to);
             let mut n = 0.0f32;
             let tone = |t: f32, rate: u32| (t * 440.0 * std::f32::consts::TAU / rate as f32).sin();

@@ -4,7 +4,7 @@ Usage: scripts/dep_info.py name=version [...]. Output is a markdown table row pe
 import json, sys, urllib.request
 
 def get(url):
-    req = urllib.request.Request(url, headers={"User-Agent": "flink-dependency-vetting"})
+    req = urllib.request.Request(url, headers={"User-Agent": "dependency-vetting-script"})
     with urllib.request.urlopen(req, timeout=30) as r:
         return json.load(r)
 

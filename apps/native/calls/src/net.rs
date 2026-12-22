@@ -86,9 +86,10 @@ struct Connection {
 
 pub fn run(options: Options, orders: mpsc::UnboundedReceiver<Order>, views: Views, tell: &Tell) {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
-    let done = runtime
-        .map_err(|e| e.to_string())
-        .and_then(|r| r.block_on(connection(options, orders, views, tell)).map_err(|e| e.to_string()));
+    let done = runtime.map_err(|e| e.to_string()).and_then(|r| {
+        r.block_on(connection(options, orders, views, tell))
+            .map_err(|e| e.to_string())
+    });
     if let Err(e) = done {
         tracing::warn!(event = "call.failed", error = %e);
         tell(Happening::Failed);
@@ -97,7 +98,11 @@ pub fn run(options: Options, orders: mpsc::UnboundedReceiver<Order>, views: View
 
 /// Our address on the way to `server`.
 async fn route(server: SocketAddr) -> Option<IpAddr> {
-    let any: IpAddr = if server.is_ipv4() { [0; 4].into() } else { [0; 16].into() };
+    let any: IpAddr = if server.is_ipv4() {
+        [0; 4].into()
+    } else {
+        [0; 16].into()
+    };
     let s = UdpSocket::bind((any, 0)).await.ok()?;
     s.connect(server).await.ok()?;
     s.local_addr().ok().map(|a| a.ip())
@@ -113,7 +118,10 @@ fn useful(ip: IpAddr) -> bool {
 async fn bind(ip: IpAddr) -> Option<Socket> {
     let socket = UdpSocket::bind((ip, 0)).await.ok()?;
     let local = socket.local_addr().ok()?;
-    Some(Socket { socket: Arc::new(socket), local })
+    Some(Socket {
+        socket: Arc::new(socket),
+        local,
+    })
 }
 
 async fn listen(n: usize, socket: Arc<UdpSocket>, to: mpsc::Sender<Packet>) {
@@ -125,7 +133,15 @@ async fn listen(n: usize, socket: Arc<UdpSocket>, to: mpsc::Sender<Packet>) {
             continue;
         };
         let data = buffer.get(..len).unwrap_or_default().to_vec();
-        if to.send(Packet { socket: n, from, data }).await.is_err() {
+        if to
+            .send(Packet {
+                socket: n,
+                from,
+                data,
+            })
+            .await
+            .is_err()
+        {
             return;
         }
     }
@@ -155,7 +171,10 @@ async fn connection(
     let (own, mut made) = mpsc::unbounded_channel();
     let voice = own.clone();
     let sound = Sound::start(
-        (options.devices.microphone.clone(), options.devices.speaker.clone()),
+        (
+            options.devices.microphone.clone(),
+            options.devices.speaker.clone(),
+        ),
         options.noise,
         move |time, packet| {
             let _ = voice.send(Own::Voice(time, packet));
@@ -314,7 +333,8 @@ impl Connection {
         } else {
             let mut change = self.rtc.sdp_api();
             for kind in [MediaKind::Audio, MediaKind::Video, MediaKind::Video] {
-                self.mids.push(change.add_media(kind, Direction::SendRecv, None, None, None));
+                self.mids
+                    .push(change.add_media(kind, Direction::SendRecv, None, None, None));
             }
             let (offer, pending) = change.apply().ok_or("nothing to offer")?;
             self.pending = Some(pending);
@@ -403,7 +423,9 @@ impl Connection {
     fn show_media(&self) {
         let bit = |on: bool, bit: u32| if on { bit } else { 0 };
         (self.tell)(Happening::Media(
-            bit(self.microphone, MICROPHONE) | bit(self.camera.is_some(), CAMERA) | bit(self.screen.is_some(), SCREEN),
+            bit(self.microphone, MICROPHONE)
+                | bit(self.camera.is_some(), CAMERA)
+                | bit(self.screen.is_some(), SCREEN),
         ));
     }
 
@@ -418,7 +440,12 @@ impl Connection {
         self.camera = None;
         if on {
             let out = self.encoder(View::Theirs);
-            let (feed, views, tell, own) = (out.feed(), self.views.clone(), self.tell.clone(), self.own.clone());
+            let (feed, views, tell, own) = (
+                out.feed(),
+                self.views.clone(),
+                self.tell.clone(),
+                self.own.clone(),
+            );
             let running = camera::start(
                 self.options.devices.camera.clone(),
                 move |p| {
@@ -468,7 +495,11 @@ impl Connection {
             wanted += SCREEN_MOST;
         }
         if let Some((c, _)) = &self.camera {
-            let rest = if self.screen.is_some() { free.saturating_sub(screen) } else { free };
+            let rest = if self.screen.is_some() {
+                free.saturating_sub(screen)
+            } else {
+                free
+            };
             c.set_bitrate(rest.min(CAMERA_MOST));
             wanted += CAMERA_MOST;
         }
@@ -482,7 +513,14 @@ impl Connection {
         self.mids.get(n).copied()
     }
 
-    fn write(&mut self, mid: Option<Mid>, codec: Codec, time: MediaTime, kind: FrameKind, data: &[u8]) -> Result<(), RtcError> {
+    fn write(
+        &mut self,
+        mid: Option<Mid>,
+        codec: Codec,
+        time: MediaTime,
+        kind: FrameKind,
+        data: &[u8],
+    ) -> Result<(), RtcError> {
         if !self.connected {
             return Ok(());
         }
@@ -493,7 +531,10 @@ impl Connection {
         let Some(writer) = self.rtc.writer(mid) else {
             return Ok(());
         };
-        let pt = writer.payload_params().find(|p| p.spec().codec == codec).map(PayloadParams::pt);
+        let pt = writer
+            .payload_params()
+            .find(|p| p.spec().codec == codec)
+            .map(PayloadParams::pt);
         if let Some(pt) = pt {
             writer.write(pt, Instant::now(), time, sealed)?;
         }
@@ -504,10 +545,20 @@ impl Connection {
         match own {
             Own::Voice(time, packet) => {
                 let time = MediaTime::new(time, Frequency::FORTY_EIGHT_KHZ);
-                self.write(self.mids.first().copied(), Codec::Opus, time, FrameKind::Audio, &packet)?;
+                self.write(
+                    self.mids.first().copied(),
+                    Codec::Opus,
+                    time,
+                    FrameKind::Audio,
+                    &packet,
+                )?;
             }
             Own::Frame(view, at, frame) => {
-                let kind = if frame.key { FrameKind::VideoKey } else { FrameKind::VideoDelta };
+                let kind = if frame.key {
+                    FrameKind::VideoKey
+                } else {
+                    FrameKind::VideoDelta
+                };
                 let time = MediaTime::new(at * 90, Frequency::NINETY_KHZ);
                 self.write(self.mid(view), Codec::Vp8, time, kind, &frame.data)?;
             }
@@ -538,7 +589,10 @@ impl Connection {
 
     fn receive(&mut self, p: Packet) -> Result<(), RtcError> {
         let now = Instant::now();
-        let relay = self.relays.iter_mut().find(|r| r.socket == p.socket && r.server == p.from);
+        let relay = self
+            .relays
+            .iter_mut()
+            .find(|r| r.socket == p.socket && r.server == p.from);
         let (source, destination, data) = if let Some(r) = relay {
             let got = r.client.handle(&p.data, now);
             match (got, r.client.relayed()) {
@@ -557,7 +611,12 @@ impl Connection {
         };
         let input = Input::Receive(
             now,
-            Receive { proto: Protocol::Udp, source, destination, contents },
+            Receive {
+                proto: Protocol::Udp,
+                source,
+                destination,
+                contents,
+            },
         );
         if self.rtc.accepts(&input) {
             self.rtc.handle_input(input)?;
@@ -577,7 +636,11 @@ impl Connection {
                 continue;
             };
             found.extend(Candidate::relayed(relayed, local, "udp"));
-            if let Some(mapped) = r.client.mapped().filter(|m| *m != local && !self.options.relay_only) {
+            if let Some(mapped) = r
+                .client
+                .mapped()
+                .filter(|m| *m != local && !self.options.relay_only)
+            {
                 found.extend(Candidate::server_reflexive(mapped, local, "udp"));
             }
         }
@@ -608,7 +671,10 @@ impl Connection {
             match self.rtc.poll_output()? {
                 Output::Timeout(t) => return Ok(t),
                 Output::Transmit(t) => {
-                    let relay = self.relays.iter_mut().find(|r| r.client.relayed() == Some(t.source));
+                    let relay = self
+                        .relays
+                        .iter_mut()
+                        .find(|r| r.client.relayed() == Some(t.source));
                     if let Some(r) = relay {
                         r.client.send(t.destination, &t.contents, Instant::now());
                     } else if let Some(s) = self.sockets.iter().find(|s| s.local == t.source) {
@@ -664,7 +730,10 @@ impl Connection {
                 };
                 match n.checked_sub(1).and_then(|n| self.theirs.get(n)) {
                     Some(t) => t.put(frame, d.contiguous),
-                    None => self.to_sound(SoundOrder::Play(d.time.rebase(Frequency::FORTY_EIGHT_KHZ).numer(), frame)),
+                    None => self.to_sound(SoundOrder::Play(
+                        d.time.rebase(Frequency::FORTY_EIGHT_KHZ).numer(),
+                        frame,
+                    )),
                 }
             }
             Event::KeyframeRequest(r) => {

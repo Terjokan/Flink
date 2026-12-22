@@ -29,6 +29,8 @@ One Cargo workspace (`Cargo.toml`), Rust pinned to 1.98.1 (D-001), plus a TypeSc
 | Path | What it is | Uses |
 |---|---|---|
 | `apps/native` | `flink-native`, the desktop app: a gpui window without a browser (D-077). Own workspace, Rust 1.100. | desktop |
+| `apps/native/calls` | `flink-calls`, the call engine of the desktop app: connection, sound, noise suppression, camera, screen (D-084). With `picture` (colours and sizes), `vpx` (VP8, wraps libvpx) and `screen` (the program `flink-screen`, Linux). | desktop |
+| `crates/flink-turn` | The closed call relay of the servers and its client, without input or output of its own (D-083). | server, desktop |
 | `apps/android` | `flink-android`: core and `ui/` in a Tauri window; `DevicePlugin.kt` opens links and files and installs updates (D-078). | desktop |
 | `apps/server` | `flink-server`: node without a window, systemd service, updates itself (D-072, D-075). | node, core, update |
 | `apps/desktop` | Library with the session and all commands (`Desktop`, `Host`, `Device`), and a Tauri 2 shell for development. One IPC command `core_call`, no plugins (D-048). Runs the full core with networking; `desktop_network.rs` manages servers and the server inside the app. | core, chat, net, node, store, mailbox, update, ui-bridge |
@@ -122,7 +124,8 @@ Registry; the numbers are stored and never reused).
   holders (`desktop_release.rs`), contact, message, group, file, link-opening and call
   commands, and the connection commands `network_status`, `add_server`, `remove_server`,
   `host_start`, `host_stop`, `set_public_host` (`desktop_network.rs`). It also puts the server
-  addresses into `profile`, `invite_qr` and `preview_invite` (D-060). `turn_servers` always answers an empty list (OQ-035).
+  addresses into `profile`, `invite_qr` and `preview_invite` (D-060). `call_start` and `call_relays` answer the relays of a call (D-083), `call_media` tells the other
+  side what is switched on (D-084).
 - The browser (`apps/web/src/lib.rs`, `worker.ts`) adds `status`, `create_account`, `unlock`
   and an empty `events`; every network command answers `network_unavailable` (OQ-027).
 - The UI polls `events` every 1.5 s (250 ms on screens that ask for fast polling).
@@ -157,7 +160,6 @@ Registry; the numbers are stored and never reused).
 | Browser networking unimplemented | OQ-027 (and OQ-011) |
 | HTTPS mirrors and PWA service worker unimplemented | OQ-036 |
 | Group calls not in the UI | OQ-032 |
-| No TURN credentials or TURN directory | OQ-035 |
 | Registry storage in memory only | OQ-015 |
 | Call key is a random secret, not derived from the session (deviation) | OQ-034, D-054 |
 | Holder weighting and storage challenges only in the simulator | OQ-013 |

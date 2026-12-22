@@ -79,7 +79,7 @@ pub async fn dispatch(d: &mut Host, cmd: &str, req: &Value) -> Result<Value, UiE
                 .await?;
             session_call(d, "profile", req).await
         }
-        "lock" => d.lock().await.map(|()| json!({})),
+        "lock" => Box::pin(d.lock()).await.map(|()| json!({})),
         // Whether Flink starts with the computer; `on` changes it. Only an installed file can.
         "autostart" => {
             let program = d.updates.installed.as_deref();

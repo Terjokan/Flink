@@ -255,7 +255,7 @@ impl Flink {
                 round("rail-add".into(), t("action.new_group"), false)
                     .child(icon("plus", l.good))
                     .on_click(cx.listener(|app, _, window, cx| {
-                        app.open_dialog(Dialog::Group(Default::default()), window, cx);
+                        app.open_dialog(Dialog::Group(std::collections::HashSet::default()), window, cx);
                     })),
             )
     }
@@ -333,7 +333,7 @@ impl Flink {
                             .size_7()
                             .on_click(cx.listener(move |app, _, window, cx| {
                                 let what = if group {
-                                    Dialog::Group(Default::default())
+                                    Dialog::Group(std::collections::HashSet::default())
                                 } else {
                                     Dialog::Invite
                                 };
@@ -619,11 +619,9 @@ impl Flink {
                         )
                         .child(
                             self.choice("first-link", "mail", t("add.have_link"), t("friends.link_text"))
-                                .on_click(
-                                    cx.listener(|app, _, window, cx| {
-                                        app.open_dialog(Dialog::Add, window, cx)
-                                    }),
-                                ),
+                                .on_click(cx.listener(|app, _, window, cx| {
+                                    app.open_dialog(Dialog::Add, window, cx);
+                                })),
                         ),
                 ),
             );
@@ -929,7 +927,7 @@ impl Flink {
             .gap_4()
             .px_4()
             .py_0p5()
-            .when(!joined, |d| d.mt_3())
+            .when(!joined, gpui::Styled::mt_3)
             .hover(|s| s.bg(l.raised))
             .child(if joined {
                 div()
@@ -1287,9 +1285,9 @@ impl Flink {
                 .when(!group, |d| {
                     d.child(
                         icon_button(l, "attach", "plus", t("chat.file_label")).on_click(cx.listener(
-                            |app, _, window, cx| {
-                                app.pick_file(window, cx, |app, path, window, cx| {
-                                    app.send_file(path, window, cx)
+                            |_, _, window, cx| {
+                                Self::pick_file(window, cx, |app, path, window, cx| {
+                                    app.send_file(path, window, cx);
                                 });
                             },
                         )),
@@ -1387,7 +1385,6 @@ impl Flink {
 
     /// The system's file window; `then` runs with the chosen file.
     pub fn pick_file(
-        &self,
         window: &mut Window,
         cx: &mut Cx,
         then: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Cx) + 'static,
@@ -1507,8 +1504,7 @@ fn file_name(path: &Path) -> String {
 fn mime(path: &Path) -> &'static str {
     let end = path
         .extension()
-        .map(|e| e.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
+        .map_or_default(|e| e.to_string_lossy().to_lowercase());
     match end.as_str() {
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
@@ -1540,7 +1536,7 @@ mod tests {
         let s = "see https://a.example/x?y=1 and HTTP://b.example, not ftp://c";
         let found: Vec<&str> = links(s).into_iter().map(|r| &s[r]).collect();
         assert_eq!(found, ["https://a.example/x?y=1", "HTTP://b.example,"]);
-        assert!(links("ä http:/ x").is_empty());
+        assert_eq!(links("ä http:/ x"), [] as [std::ops::Range<usize>; 0]);
     }
 
     #[core::prelude::v1::test]

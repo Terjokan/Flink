@@ -32,8 +32,12 @@ step_clippy() { bash scripts/build_ui.sh && cargo clippy --workspace --all-targe
 step_test() { bash scripts/build_ui.sh && cargo test --workspace --locked; }
 # The desktop app has its own lock file and compiler (apps/native/rust-toolchain.toml).
 step_native() {
-    bash scripts/native_patch.sh && (cd apps/native && cargo fmt -p flink-native --check \
-        && cargo clippy --locked --all-targets --no-deps -- -D warnings && cargo test --locked)
+    # flink-screen needs newer PipeWire headers than many systems have; the portable build makes it.
+    local crates=(-p flink-native -p flink-calls -p flink-picture -p flink-vpx)
+    bash scripts/native_patch.sh && bash scripts/vpx.sh linux && (cd apps/native \
+        && cargo fmt "${crates[@]}" -p flink-screen --check \
+        && cargo clippy --locked "${crates[@]}" --all-targets --no-deps -- -D warnings \
+        && cargo test --locked "${crates[@]}")
 }
 step_deny() {
     need_tool cargo-deny deny && cargo deny --locked check || return 1
@@ -54,11 +58,12 @@ step_geiger() {
     grep -q 'Symbols:' target/reports/geiger.txt || { echo "geiger produced no report"; cat target/reports/geiger.txt | tail -20; return 1; }
     echo "geiger report written to target/reports/geiger.txt"
     # Own crates must show zero unsafe; the compiler enforces it with forbid(unsafe_code).
-    # Two tiny crates are left out on purpose, apps/native/capture and apps/android/ring (D-082).
+    # Left out on purpose: apps/native/capture and apps/android/ring (D-082), and apps/native/vpx,
+    # which calls the video codec, a C library (D-084).
     # Matches unsafe blocks, functions, impls and traits; comments and doc text are skipped.
     # Only existing directories: a grep error (exit 2) must not count as "no match".
     local dirs=()
-    for d in crates tools sim apps/web/src apps/desktop/src apps/server/src apps/native/src apps/android/src; do [ -d "$d" ] && dirs+=("$d"); done
+    for d in crates tools sim apps/web/src apps/desktop/src apps/server/src apps/native/src apps/native/calls apps/native/picture apps/native/screen apps/android/src; do [ -d "$d" ] && dirs+=("$d"); done
     local hits
     hits=$(grep -R --include='*.rs' -nE '^[^/]*\bunsafe[[:space:]]*(\{|fn\b|impl\b|trait\b|extern\b)' "${dirs[@]}")
     local rc=$?
@@ -92,7 +97,10 @@ step_csp() {
     need_tool wasm-bindgen wasm-bindgen || return 1
     bash scripts/build_web.sh || return 1
     node scripts/ui_browser_test.mjs || return 1
-    node scripts/ui_desktop_test.mjs
+    node scripts/ui_desktop_test.mjs || return 1
+    # A call between the browser and the engine of the desktop app.
+    (cd apps/native && cargo build --locked -p flink-calls --example bridge --features fake) || return 1
+    FLINK_CALL_BRIDGE="${CARGO_TARGET_DIR:-$PWD/apps/native/target}/debug/examples/bridge" node scripts/call_interop_test.mjs
 }
 step_test_keys() { bash scripts/check_release_keys.sh; }
 

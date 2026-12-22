@@ -144,12 +144,11 @@ impl Flink {
 
     /// Lets the person choose a small file and hands its contents (base64) on.
     fn small_file(
-        &self,
         window: &mut Window,
         cx: &mut Cx,
         then: impl FnOnce(&mut Self, String, &mut Window, &mut Cx) + 'static,
     ) {
-        self.pick_file(window, cx, |app, path, window, cx| {
+        Self::pick_file(window, cx, |app, path, window, cx| {
             let small = std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= MAX_SMALL_FILE);
             match std::fs::read(&path) {
                 Ok(bytes) if small => then(app, BASE64.encode(&bytes), window, cx),
@@ -216,8 +215,8 @@ impl Flink {
                         t("release.key_import"),
                         Kind::Secondary,
                     )
-                    .on_click(cx.listener(|app, _, window, cx| {
-                        app.small_file(window, cx, |app, data, window, cx| {
+                    .on_click(cx.listener(|_, _, window, cx| {
+                        Self::small_file(window, cx, |app, data, window, cx| {
                             let (head, text) = (t("release.key_import"), t("release.key_import_text"));
                             app.pass_dialog(
                                 head,
@@ -262,9 +261,9 @@ impl Flink {
                         t("release.choose"),
                         Kind::Secondary,
                     )
-                    .on_click(cx.listener(move |app, _, window, cx| {
+                    .on_click(cx.listener(move |_, _, window, cx| {
                         let p = p.clone();
-                        app.pick_file(window, cx, |app, path, _, _| {
+                        Self::pick_file(window, cx, |app, path, _, _| {
                             app.release_files.insert(p, path);
                         });
                     })),
@@ -308,8 +307,8 @@ impl Flink {
                     t("release.open_draft"),
                     Kind::Secondary,
                 )
-                .on_click(cx.listener(|app, _, window, cx| {
-                    app.small_file(window, cx, |app, data, window, cx| {
+                .on_click(cx.listener(|_, _, window, cx| {
+                    Self::small_file(window, cx, |app, data, window, cx| {
                         app.release_act("release_import", json!({ "data": data }), None, window, cx);
                     });
                 })),
@@ -556,8 +555,8 @@ impl Flink {
             cx.listener(move |app, _, window, cx| app.open_dialog(Dialog::Renew { known }, window, cx)),
         );
         let open = icon_label(l, "keys-open", Some("file"), t("keys.open"), Kind::Secondary).on_click(
-            cx.listener(|app, _, window, cx| {
-                app.small_file(window, cx, |app, data, window, cx| {
+            cx.listener(|_, _, window, cx| {
+                Self::small_file(window, cx, |app, data, window, cx| {
                     app.release_act("release_keys_import", json!({ "data": data }), None, window, cx);
                 });
             }),

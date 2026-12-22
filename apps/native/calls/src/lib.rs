@@ -202,10 +202,18 @@ mod tests {
     use std::time::{Duration, Instant};
 
     fn key(index: u32, generation: u32) -> Key {
-        Key { index, generation, secret: Secret::new([index as u8 + 1 + generation as u8 * 2; 32]) }
+        Key {
+            index,
+            generation,
+            secret: Secret::new([index as u8 + 1 + generation as u8 * 2; 32]),
+        }
     }
 
-    fn call(own: Option<Key>, offer: Option<(String, Key)>, relays: Vec<Relay>) -> (Call, Receiver<Happening>) {
+    fn call(
+        own: Option<Key>,
+        offer: Option<(String, Key)>,
+        relays: Vec<Relay>,
+    ) -> (Call, Receiver<Happening>) {
         let (to, from) = channel();
         let options = Options {
             call_id: [7; 16],
@@ -239,7 +247,11 @@ mod tests {
             };
             let (b, from_b) = call(None, Some((offer, key(0, 0))), relays.to_vec());
             b.order(Order::OwnKey(key(1, 0)));
-            let mut two = Self { calls: [a, b], told: [from_a, from_b], seen: [Vec::new(), Vec::new()] };
+            let mut two = Self {
+                calls: [a, b],
+                told: [from_a, from_b],
+                seen: [Vec::new(), Vec::new()],
+            };
             for h in early {
                 two.pass(0, h);
             }
@@ -258,7 +270,11 @@ mod tests {
         fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
             let start = Instant::now();
             while !done(self) {
-                assert!(start.elapsed() < Duration::from_secs(20), "{what}: {:?}", self.seen);
+                assert!(
+                    start.elapsed() < Duration::from_secs(20),
+                    "{what}: {:?}",
+                    self.seen
+                );
                 for n in 0..2 {
                     while let Ok(h) = self.told[n].try_recv() {
                         self.pass(n, h);
@@ -276,15 +292,20 @@ mod tests {
         /// Waits until a picture with this ground came.
         fn until_colour(&mut self, n: usize, view: View, wanted: [u8; 3]) {
             self.until("picture", |t| {
-                t.colour(n, view).is_some_and(|(_, c)| c.iter().zip(wanted).all(|(a, b)| a.abs_diff(b) < 25))
+                t.colour(n, view)
+                    .is_some_and(|(_, c)| c.iter().zip(wanted).all(|(a, b)| a.abs_diff(b) < 25))
             });
         }
     }
 
     fn everything(relays: &[Relay]) {
         let mut t = Two::new(relays);
-        t.until("connected", |t| t.seen.iter().all(|s| s.contains(&Happening::Connected)));
-        t.until("voices", |t| t.seen.iter().all(|s| s.contains(&Happening::Talking(true, true))));
+        t.until("connected", |t| {
+            t.seen.iter().all(|s| s.contains(&Happening::Connected))
+        });
+        t.until("voices", |t| {
+            t.seen.iter().all(|s| s.contains(&Happening::Talking(true, true)))
+        });
         t.calls[0].order(Order::Camera(true));
         t.until_colour(1, View::Theirs, [140, 90, 30]);
         t.calls[1].order(Order::Screen(true));
@@ -295,7 +316,11 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
         let _ = t.calls[1].take(View::Theirs);
         t.until_colour(1, View::Theirs, [140, 90, 30]);
-        assert!(t.seen[0].contains(&Happening::Media(3)) && t.seen[1].contains(&Happening::Media(5)), "{:?}", t.seen);
+        assert!(
+            t.seen[0].contains(&Happening::Media(3)) && t.seen[1].contains(&Happening::Media(5)),
+            "{:?}",
+            t.seen
+        );
     }
 
     #[test]
@@ -310,7 +335,10 @@ mod tests {
         std::thread::spawn(move || {
             let mut relay = flink_turn::RelayServer::new().expect("relay");
             let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("socket");
-            let _ = to.send((socket.local_addr().expect("address"), [(); 2].map(|()| relay.ticket(5).expect("ticket"))));
+            let _ = to.send((
+                socket.local_addr().expect("address"),
+                [(); 2].map(|()| relay.ticket(5).expect("ticket")),
+            ));
             let mut buffer = [0; 2048];
             while let Ok((len, from)) = socket.recv_from(&mut buffer) {
                 for (to, packet) in relay.handle(from, &buffer[..len], 5) {
@@ -319,14 +347,24 @@ mod tests {
             }
         });
         let (address, [ticket, _]) = from.recv_timeout(Duration::from_secs(5)).expect("relay started");
-        everything(&[Relay { host: address.ip().to_string(), port: address.port(), ticket }]);
+        everything(&[Relay {
+            host: address.ip().to_string(),
+            port: address.port(),
+            ticket,
+        }]);
     }
 
     #[test]
     fn hanging_up_reaches_the_other_side() {
         let mut t = Two::new(&[]);
-        t.until("connected", |t| t.seen.iter().all(|s| s.contains(&Happening::Connected)));
-        let Two { calls: [a, _b], told: [_, from_b], .. } = t;
+        t.until("connected", |t| {
+            t.seen.iter().all(|s| s.contains(&Happening::Connected))
+        });
+        let Two {
+            calls: [a, _b],
+            told: [_, from_b],
+            ..
+        } = t;
         drop(a);
         let end = std::iter::from_fn(|| from_b.recv_timeout(Duration::from_secs(5)).ok())
             .find(|h| matches!(h, Happening::Ended | Happening::Failed));
@@ -336,7 +374,9 @@ mod tests {
     #[test]
     fn unknown_keys_give_nothing() {
         let mut t = Two::new(&[]);
-        t.until("connected", |t| t.seen.iter().all(|s| s.contains(&Happening::Connected)));
+        t.until("connected", |t| {
+            t.seen.iter().all(|s| s.contains(&Happening::Connected))
+        });
         t.calls[0].order(Order::OwnKey(key(0, 5)));
         std::thread::sleep(Duration::from_millis(500));
         let _ = t.calls[1].take(View::Theirs);

@@ -103,8 +103,15 @@ async function call(browserStarts) {
       return most;
     });
     assert.ok((await loud()) > 0.02, "the voice of the engine arrives");
+    // Muting is told, and shown on the button.
+    await page.getByRole("button", { name: "Mute microphone", exact: true }).click();
+    await page.locator(".round.muted", { hasText: "Muted" }).waitFor();
+    await wait("muting is told", () => media.at(-1) === 0);
+    if (process.env.FLINK_SHOTS) await page.screenshot({ path: `${process.env.FLINK_SHOTS}/muted_${browserStarts}.png` });
+    await page.getByRole("button", { name: "Unmute microphone" }).click();
+    await page.locator(".round.sending", { hasText: "Mic on" }).waitFor();
     // The browser's camera.
-    await page.getByRole("button", { name: "Camera on" }).click();
+    await page.getByRole("button", { name: "Turn camera on" }).click();
     await wait("the camera of the browser", () => pictures.Theirs);
     assert.ok(media.at(-1) === 3, `media ${media}`);
     // The engine's camera and screen, by their colours.
@@ -134,6 +141,13 @@ async function call(browserStarts) {
     await page.getByRole("button", { name: "Share screen" }).click();
     const shared = await wait("shared", () => pictures.TheirScreen, 6).then(() => true, () => false);
     console.log(`      screen of the browser: ${shared ? "arrives" : "not tried, no source in this browser"}`);
+    // All buttons stay in one row, also on a phone.
+    for (const size of [{ width: 400, height: 800 }, { width: 1280, height: 720 }]) {
+      await page.setViewportSize(size);
+      const tops = await page.locator(".call .round").evaluateAll((all) => all.map((b) => Math.round(b.getBoundingClientRect().top)));
+      assert.ok(new Set(tops).size === 1, `buttons in one row at ${size.width}: ${tops}`);
+      if (process.env.FLINK_SHOTS) await page.screenshot({ path: `${process.env.FLINK_SHOTS}/call_${size.width}.png` });
+    }
     if (process.env.FLINK_SHOTS) await page.screenshot({ path: `${process.env.FLINK_SHOTS}/interop_${browserStarts}.png` });
     await page.getByRole("button", { name: "Hang up" }).click();
     await wait("the end", () => said.some((m) => m.kind === "Ended"));

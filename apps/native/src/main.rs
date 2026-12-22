@@ -2,6 +2,12 @@
 //! and the texts are the same as in the other versions.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![warn(clippy::pedantic)]
+// The names of gpui are meant to be used like this; a window has many switches.
+#![allow(
+    clippy::wildcard_imports,
+    clippy::similar_names,
+    clippy::struct_excessive_bools
+)]
 #![deny(clippy::unwrap_used)]
 #![allow(clippy::too_many_lines, clippy::too_many_arguments)]
 

@@ -6,7 +6,7 @@
 #   sudo ./install_server.sh --uninstall           removes the server, the data stays
 #
 #   --host NAME        name or IP address under which others reach this computer
-#   --port N           TCP port (default 4001)
+#   --port N           port, TCP for messages and UDP for calls (default 4001)
 #   --no-auto-update   do not load new versions by itself
 #   --file PATH        server program (default: Flink-server-* next to this script)
 #   --url URL          download the program from there instead; needs --sha256
@@ -90,12 +90,14 @@ options=(--public-host "$HOST")
 "$work/flink-server" --install "${options[@]}" "/ip4/0.0.0.0/tcp/$PORT" >/dev/null
 
 if command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
-    if yes "$(ask "Open port $PORT in the firewall? (y/n)" y)"; then
-        firewall-cmd -q --add-port="$PORT/tcp" && firewall-cmd -q --permanent --add-port="$PORT/tcp"
+    if yes "$(ask "Open port $PORT (TCP, and UDP for calls) in the firewall? (y/n)" y)"; then
+        for kind in tcp udp; do
+            firewall-cmd -q --add-port="$PORT/$kind" && firewall-cmd -q --permanent --add-port="$PORT/$kind"
+        done
     fi
 elif command -v ufw >/dev/null && ufw status | grep -q '^Status: active'; then
-    if yes "$(ask "Open port $PORT in the firewall? (y/n)" y)"; then
-        ufw allow "$PORT/tcp" >/dev/null
+    if yes "$(ask "Open port $PORT (TCP, and UDP for calls) in the firewall? (y/n)" y)"; then
+        for kind in tcp udp; do ufw allow "$PORT/$kind" >/dev/null; done
     fi
 fi
 
@@ -115,8 +117,8 @@ say "  ${address:-see: journalctl -u flink}"
 say ""
 case $HOST in
     10.* | 192.168.* | 172.1[6-9].* | 172.2[0-9].* | 172.3[01].* | localhost)
-        say "This address works only inside your network. For friends outside, forward TCP port"
-        say "$PORT in your router and run this again with --host and your public address."
+        say "This address works only inside your network. For friends outside, forward port"
+        say "$PORT (TCP, and UDP for calls) in your router and run this again with --host and your public address."
         ;;
 esac
 [ "$UPDATE" = yes ] && say "Updates: by itself." || say "Updates: off. Run this script with a newer file to update."

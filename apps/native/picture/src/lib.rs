@@ -175,8 +175,14 @@ impl I420 {
                     *to = (((66 * r + 129 * g + 25 * b + 128) >> 8) + 16) as u8;
                 }
             }
-            for (((u, v), a), b) in u.iter_mut().zip(v).zip(top.chunks_exact(8)).zip(bottom.chunks_exact(8)) {
-                let sum = |c: usize| i32::from(a[c]) + i32::from(a[c + 4]) + i32::from(b[c]) + i32::from(b[c + 4]);
+            for (((u, v), a), b) in u
+                .iter_mut()
+                .zip(v)
+                .zip(top.chunks_exact(8))
+                .zip(bottom.chunks_exact(8))
+            {
+                let sum =
+                    |c: usize| i32::from(a[c]) + i32::from(a[c + 4]) + i32::from(b[c]) + i32::from(b[c + 4]);
                 let (r, g, b) = (sum(red), sum(1), sum(blue));
                 *u = (((-38 * r - 74 * g + 112 * b + 512) >> 10) + 128) as u8;
                 *v = (((112 * r - 94 * g - 18 * b + 512) >> 10) + 128) as u8;
@@ -240,9 +246,18 @@ impl I420 {
         let from = self.planes();
         let to = out.planes_mut();
         for (from, to, half) in [(from.0, to.0, 1), (from.1, to.1, 2), (from.2, to.2, 2)] {
-            let source = ImageRef::new((sizes.0 / half) as u32, (sizes.1 / half) as u32, from, PixelType::U8);
-            let target =
-                Image::from_slice_u8((targets.0 / half) as u32, (targets.1 / half) as u32, to, PixelType::U8);
+            let source = ImageRef::new(
+                (sizes.0 / half) as u32,
+                (sizes.1 / half) as u32,
+                from,
+                PixelType::U8,
+            );
+            let target = Image::from_slice_u8(
+                (targets.0 / half) as u32,
+                (targets.1 / half) as u32,
+                to,
+                PixelType::U8,
+            );
             if let (Ok(source), Ok(mut target)) = (source, target) {
                 // Fails only for sizes that do not match the planes, and these do.
                 let _ = resizer.resize(&source, &mut target, None);
@@ -270,7 +285,13 @@ mod tests {
 
     #[test]
     fn colours_survive() {
-        for bgr in [[0u8, 0, 255], [0, 255, 0], [255, 0, 0], [255, 255, 255], [40, 90, 160]] {
+        for bgr in [
+            [0u8, 0, 255],
+            [0, 255, 0],
+            [255, 0, 0],
+            [255, 255, 255],
+            [40, 90, 160],
+        ] {
             let data = [bgr[0], bgr[1], bgr[2], 0].repeat(64 * 32);
             let p = I420::from_rgba(64, 32, 256, false, &data).map(|p| p.scaled(32, 16).to_bgra());
             let px = p.as_deref().and_then(|p| p.get(400..404)).unwrap_or_default();

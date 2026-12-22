@@ -108,7 +108,7 @@ Found and fixed in this check:
 - the restore screen first rendered blank because of an attribute outside the allow list;
   `scripts/check_csp.mjs` now checks every attribute used in the UI code.
 
-Still open: calls do not work in the Linux desktop app (OQ-033, refused with a clear message);
+Still open: calls with a real camera and microphone (OQ-065);
 the safety and recovery codes have no QR codes (OQ-048); no unread marker (OQ-049); the invite
 QR code is too dense (OQ-012); file attachment was not tried by hand (OQ-049).
 

@@ -212,7 +212,9 @@ impl Incoming {
                 }
             }
         };
-        let _ = std::thread::Builder::new().name("flink-decode".into()).spawn(work);
+        let _ = std::thread::Builder::new()
+            .name("flink-decode".into())
+            .spawn(work);
         Self(to)
     }
 

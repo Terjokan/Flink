@@ -36,8 +36,8 @@ Flink server: passes on messages and keeps them for people who are offline. It c
   --uninstall           remove the service again (the data stays)
   --version
 
-The default listen address is /ip4/0.0.0.0/tcp/4001. Open that TCP port in the firewall and,
-at home, forward it in the router. Then paste the printed address in Flink under
+The default listen address is /ip4/0.0.0.0/tcp/4001. Open that port in the firewall, TCP for
+messages and UDP for calls, and at home forward both in the router. Then paste the printed address in Flink under
 Settings > Connection.
 
 New versions are used only when 5 of the 9 key holders signed them. They are loaded into the
