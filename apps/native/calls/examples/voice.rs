@@ -1,5 +1,6 @@
 //! Tries the real microphone and speakers of this computer: a call with yourself for some
-//! seconds. `cargo run -p flink-calls --example voice -- strong|light|off SECONDS`
+//! seconds. `cargo run -p flink-calls --example voice -- strong|light|off SECONDS [MICROPHONE]`,
+//! with a part of the name of the microphone.
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
@@ -17,6 +18,11 @@ fn main() {
         _ => Noise::Strong,
     };
     let secs = args.next().and_then(|s| s.parse().ok()).unwrap_or(10);
+    let wanted = args.next();
+    let microphone = wanted
+        .and_then(|w| flink_calls::microphones().into_iter().find(|m| m.contains(&w)))
+        .map(|m| flink_calls::device_id(&m))
+        .unwrap_or_default();
     println!("microphones: {:?}\nspeakers: {:?}", flink_calls::microphones(), flink_calls::speakers());
     let (to, from) = channel();
     let start = |own_key, offer, side: usize| {
@@ -29,7 +35,7 @@ fn main() {
             relay_only: false,
             camera: false,
             noise,
-            devices: Devices::default(),
+            devices: Devices { microphone: microphone.clone(), ..Devices::default() },
         };
         Call::start(options, move |h| drop(to.send((side, h))))
     };

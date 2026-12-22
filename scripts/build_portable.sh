@@ -59,7 +59,10 @@ in_container() { # folder command...
 linux() {
     bash scripts/native_patch.sh
     rustup toolchain install 1.100.0 --profile minimal >/dev/null 2>&1
-    TARGET=native in_container "$ROOT/apps/native" cargo build --release --locked
+    # The video codec, and the program next to Flink that shares the screen.
+    in_container "$ROOT" bash scripts/vpx.sh linux "$CACHE/vpx/linux" "$CACHE/vpx/work"
+    TARGET=native in_container "$ROOT/apps/native" env FLINK_VPX_DIR="$CACHE/vpx/linux" \
+        cargo build --release --locked -p flink-native -p flink-screen
     # Fetched and checked by hash like the other tools, then used to pack the libraries.
     fetch "$LINUXDEPLOY_URL" "$CACHE/linuxdeploy.AppImage" "$LINUXDEPLOY_SHA"
     fetch "$APPIMAGE_URL" "$CACHE/tools/linuxdeploy-plugin-appimage.AppImage" "$APPIMAGE_SHA"
@@ -69,7 +72,7 @@ linux() {
     mkdir -p "$CACHE/appdir"
     cp apps/native/icon.png "$CACHE/flink.png"
     TARGET=native in_container "$CACHE" env PATH="$CACHE/tools:/usr/bin:/bin" LDAI_OUTPUT=flink.AppImage LDAI_RUNTIME_FILE="$CACHE/appimage-runtime" \
-        ./linuxdeploy.AppImage --appdir appdir --executable native/release/flink \
+        ./linuxdeploy.AppImage --appdir appdir --executable native/release/flink --executable native/release/flink-screen \
         --desktop-file "$ROOT/apps/native/org.flink.desktop.desktop" --icon-file flink.png --output appimage
     install -m 755 "$CACHE/flink.AppImage" "dist/Flink-$VERSION-linux-x86_64.AppImage"
 }
@@ -145,6 +148,7 @@ windows() {
     export GPUI_SHADERS_DIR="$CACHE/shaders"
     windows_setup
     bash scripts/native_patch.sh
+    bash scripts/vpx.sh windows
     rustup toolchain install 1.100.0 --profile minimal --target x86_64-pc-windows-msvc >/dev/null 2>&1
     (cd apps/native && CARGO_TARGET_DIR="$CACHE/native-windows" \
         cargo xwin build --release --locked --target x86_64-pc-windows-msvc)

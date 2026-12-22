@@ -17,7 +17,19 @@ const RATE: u32 = 30;
 const PATIENCE: u32 = 60;
 const FORMATS: [FrameFormat; 3] = [FrameFormat::MJPEG, FrameFormat::YUYV, FrameFormat::NV12];
 
+/// Windows N has no cameras until its "Media Feature Pack" is installed.
+fn possible() -> bool {
+    !cfg!(windows)
+        || std::env::var_os("SystemRoot").is_some_and(|root| {
+            let system = std::path::Path::new(&root).join("System32");
+            ["mf.dll", "mfplat.dll", "mfreadwrite.dll"].iter().all(|f| system.join(f).exists())
+        })
+}
+
 fn all() -> Vec<(CameraIndex, String)> {
+    if !possible() {
+        return Vec::new();
+    }
     let found = nokhwa::query(ApiBackend::Auto).unwrap_or_default();
     found
         .into_iter()
