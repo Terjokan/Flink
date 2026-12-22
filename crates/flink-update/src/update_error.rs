@@ -19,4 +19,10 @@ pub enum UpdateError {
     NoArtifact,
     #[error("i/o error")]
     Io,
+    #[error("the passphrase needs at least 12 characters")]
+    ShortPassphrase,
+    #[error("wrong passphrase or damaged file")]
+    WrongPassphrase,
+    #[error("not a master key file, or damaged")]
+    BadKeyFile,
 }

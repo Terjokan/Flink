@@ -8,6 +8,8 @@ mod store_error;
 mod table;
 
 #[cfg(not(target_arch = "wasm32"))]
+mod app_lock;
+#[cfg(not(target_arch = "wasm32"))]
 mod database_key_manager;
 #[cfg(not(target_arch = "wasm32"))]
 mod sql_migrations;
@@ -19,6 +21,11 @@ pub use store::Store;
 pub use store_error::StoreError;
 pub use table::Table;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use app_lock::{
+    Opened, change_password, create_lock, has_lock, open_lock, remove_password,
+    replace_after_duress, set_duress_code,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use database_key_manager::{KeyProtection, create_database_key, load_database_key};
 #[cfg(not(target_arch = "wasm32"))]

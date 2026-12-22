@@ -1,0 +1,50 @@
+[package]
+name = "flink-native"
+description = "Flink for the desktop without a browser: the shared core with a gpui window"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+# Its own workspace: gpui needs a newer compiler and many crates the core does not have.
+[workspace]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[[bin]]
+name = "flink"
+path = "src/main.rs"
+
+[features]
+# Lets a script click through the window and take pictures (debug builds only).
+driver = ["gpui-kit/driver"]
+
+[dependencies]
+flink-desktop = { path = "../desktop", default-features = false }
+gpui-kit = "=1.1.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+idna = "1"
+data-encoding = "=2.11.1"
+jiff = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[build-dependencies]
+embed-resource = "3"
+
+# As in the main project.
+[profile.release]
+codegen-units = 1
+lto = "thin"
+overflow-checks = true
+strip = "symbols"
+panic = "abort"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[patch.crates-io]
+# Made by scripts/native_patch.sh; it says why.
+libp2p-swarm = { path = "patched/libp2p-swarm" }

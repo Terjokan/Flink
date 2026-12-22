@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Flink
+Comment=Private chat without a company in between
+Exec=flink
+Icon=flink
+Categories=Network;InstantMessaging;
+StartupWMClass=org.flink.desktop

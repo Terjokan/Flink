@@ -1,5 +1,7 @@
 //! What a client trusts and remembers (spec section 6): the current master set, the highest
 //! manifest counter seen (lower ones are rollbacks), and when the newest manifest was made.
+use flink_crypto::sha256;
+use flink_types::limits::MAX_KEPT_ROTATIONS;
 use flink_types::{decode_limited, encode_canonical, pb};
 
 use crate::{MasterObject, MasterSet, UpdateError, verify_master_signed};
@@ -12,6 +14,9 @@ pub struct UpdateState {
     highest_counter: u64,
     newest_created_at: u64,
     newest_signed: Vec<u8>,
+    rotations: Vec<Vec<u8>>,
+    /// SHA-256 of the manifest that outlived the keys that signed it.
+    carried: Vec<u8>,
 }
 
 /// A manifest that may be used (bootstrap, relays) and applied (updates).
@@ -30,6 +35,8 @@ impl UpdateState {
             highest_counter: 0,
             newest_created_at: 0,
             newest_signed: Vec::new(),
+            rotations: Vec::new(),
+            carried: Vec::new(),
         }
     }
 
@@ -46,6 +53,49 @@ impl UpdateState {
         &self.newest_signed
     }
 
+    pub(crate) fn newest_body(&self) -> Option<Vec<u8>> {
+        decode_limited::<pb::MasterSigned>(&self.newest_signed)
+            .ok()
+            .map(|s| s.body)
+            .filter(|b| !b.is_empty())
+    }
+
+    /// Accepted key changes with the set each one replaced, to pass them on.
+    pub fn rotations(&self) -> impl Iterator<Item = (u64, &[u8])> {
+        self.rotations.iter().filter_map(|bytes| {
+            let signed: pb::MasterSigned = decode_limited(bytes).ok()?;
+            let r: pb::MasterRotation = decode_limited(&signed.body).ok()?;
+            Some((r.from_set_id, bytes.as_slice()))
+        })
+    }
+
+    /// When the current keys came into use (`None`: with the app itself).
+    pub fn keys_since(&self) -> Option<u64> {
+        let signed: pb::MasterSigned = decode_limited(self.rotations.last()?).ok()?;
+        let r: pb::MasterRotation = decode_limited(&signed.body).ok()?;
+        (r.next?.set_id == self.set.set_id).then_some(r.created_at)
+    }
+
+    /// The manifest the last key change left valid: five old keys named exactly this one, so
+    /// their signatures on anything else count for nothing.
+    fn carried_manifest(&self, signed: &pb::MasterSigned) -> Option<pb::Manifest> {
+        let named = !self.carried.is_empty()
+            && signed.kind == pb::MasterObjectKind::Manifest as i32
+            && sha256(&signed.body).as_slice() == self.carried;
+        named.then(|| decode_limited(&signed.body).ok()).flatten()
+    }
+
+    /// The newest accepted manifest while it has not expired. It was verified when accepted.
+    pub fn newest_manifest(&self, now: u64) -> Option<pb::Manifest> {
+        self.accepted_manifest().filter(|m| m.expires_at > now)
+    }
+
+    /// The same without looking at the date: for something that is installed already.
+    pub fn accepted_manifest(&self) -> Option<pb::Manifest> {
+        let signed: pb::MasterSigned = decode_limited(&self.newest_signed).ok()?;
+        decode_limited(&signed.body).ok()
+    }
+
     /// Verifies and accepts a signed manifest: 5 of 9 of the current set, counter higher than
     /// any seen (an identical copy of the newest is accepted again), not expired. A
     /// next_master_set with nine distinct keys replaces the set for later manifests.
@@ -55,8 +105,12 @@ impl UpdateState {
         signed: &pb::MasterSigned,
         now: u64,
     ) -> Result<Accepted, UpdateError> {
-        let MasterObject::Manifest(manifest) = verify_master_signed(&self.set, signed)? else {
-            return Err(UpdateError::Malformed);
+        let manifest = match self.carried_manifest(signed) {
+            Some(m) => m,
+            None => match verify_master_signed(&self.set, signed)? {
+                MasterObject::Manifest(m) => m,
+                MasterObject::Rotation(_) => return Err(UpdateError::Malformed),
+            },
         };
         let bytes = encode_canonical(signed);
         let same_as_newest =
@@ -77,7 +131,7 @@ impl UpdateState {
             .map(MasterSet::from_proto)
             .transpose()?;
         if let Some(n) = &next
-            && n.set_id <= self.set.set_id
+            && (n.set_id <= self.set.set_id || manifest.master_set_id != self.set.set_id)
         {
             return Err(UpdateError::Malformed);
         }
@@ -87,6 +141,7 @@ impl UpdateState {
         let rotated = next.is_some();
         if let Some(n) = next {
             self.set = n;
+            self.carried.clear();
         }
         Ok(Accepted { manifest, rotated })
     }
@@ -101,6 +156,11 @@ impl UpdateState {
             return Err(UpdateError::Malformed);
         }
         self.set = next;
+        self.carried = r.current_manifest;
+        self.rotations.push(encode_canonical(signed));
+        if self.rotations.len() > MAX_KEPT_ROTATIONS {
+            self.rotations.remove(0);
+        }
         Ok(())
     }
 
@@ -109,6 +169,7 @@ impl UpdateState {
     pub fn adopt_pinned(&mut self, pinned: MasterSet) {
         if pinned.set_id > self.set.set_id {
             self.set = pinned;
+            self.carried.clear();
         }
     }
 
@@ -123,6 +184,8 @@ impl UpdateState {
             highest_counter: self.highest_counter,
             newest_created_at: self.newest_created_at,
             newest_signed: self.newest_signed.clone(),
+            rotations: self.rotations.clone(),
+            carried_manifest: self.carried.clone(),
         }
     }
 
@@ -134,6 +197,8 @@ impl UpdateState {
             highest_counter: r.highest_counter,
             newest_created_at: r.newest_created_at,
             newest_signed: r.newest_signed,
+            rotations: r.rotations,
+            carried: r.carried_manifest,
         })
     }
 }

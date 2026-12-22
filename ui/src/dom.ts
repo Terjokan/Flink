@@ -1,13 +1,14 @@
 // DOM building without HTML parsing: every string becomes a text node (textContent), so no
 // peer-supplied text can become markup. Attributes are limited to a safe list.
 
-type Child = Node | string | null | undefined | false;
+export type Child = Node | string | null | undefined | false;
 
 const SAFE_ATTRS = new Set([
   "id", "class", "type", "role", "for", "name", "value", "placeholder", "autocomplete",
   "aria-label", "aria-live", "aria-describedby", "aria-labelledby", "aria-pressed", "aria-current",
   "aria-modal", "aria-hidden", "tabindex", "lang", "dir", "maxlength", "rows", "accept", "alt",
   "inputmode", "spellcheck", "readonly", "disabled", "checked", "required", "width", "height",
+  "title", "aria-expanded", "aria-checked", "open",
 ]);
 
 export interface Props {
@@ -30,6 +31,15 @@ export function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Props | 
     el.append(typeof c === "string" ? document.createTextNode(c) : c);
   }
   return el;
+}
+
+// An icon from the fixed set in index.html (decorative: the control around it has the name).
+export function icon(name: string): Element {
+  const found = document.getElementById(`icon-${name}`);
+  if (!found) return document.createElement("span");
+  const copy = found.cloneNode(true) as Element;
+  copy.removeAttribute("id");
+  return copy;
 }
 
 export function text(s: string): Text {

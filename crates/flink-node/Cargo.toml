@@ -1,6 +1,6 @@
 [package]
 name = "flink-node"
-description = "Flink relay and full node daemon"
+description = "Flink relay and full node (library)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,17 +11,11 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-flink-types = { workspace = true }
 flink-net = { workspace = true }
 flink-mailbox = { workspace = true }
 flink-registry = { workspace = true }
-flink-update = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 
 [lib]
 path = "src/lib.rs"
-
-[[bin]]
-name = "flink-node"
-path = "src/main.rs"

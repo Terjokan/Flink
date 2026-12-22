@@ -15,6 +15,7 @@ mod messenger_contacts;
 mod messenger_devices;
 mod messenger_groups;
 mod messenger_history;
+mod messenger_outbox;
 mod messenger_receive;
 mod messenger_settings;
 mod outgoing_envelope;
@@ -26,10 +27,14 @@ pub use chat_error::ChatError;
 pub use chat_event::ChatEvent;
 pub use display_text::{sanitize_display_name, strip_unsafe_chars};
 pub use file_name::{MAX_SAVED_NAME_CHARS, is_risky_file_type, sanitize_file_name};
-pub use invite_link::{decode_invite_link, encode_invite_link, invite_qr};
+pub use invite_link::{
+    MAX_INVITE_SERVERS, add_invite_servers, decode_invite_link, encode_invite_link, invite_qr,
+    invite_servers,
+};
 pub use messenger::{Messenger, prekey_record_key};
 pub use messenger_devices::LinkingDevice;
 pub use messenger_history::HISTORY_PAGE;
+pub use messenger_outbox::MessageRef;
 pub use messenger_settings::UI_SETTINGS;
 pub use outgoing_envelope::OutgoingEnvelope;
 pub use signal_store::SignalStore;

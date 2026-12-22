@@ -6,6 +6,8 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use data_encoding::HEXLOWER;
 use flink_chat::{is_risky_file_type, sanitize_file_name};
@@ -13,12 +15,13 @@ use flink_crypto::{
     Context, FILE_CHUNK_SIZE, FileCipher, SecretBytes, blob_id, chunk_count, chunk_hash,
     create_file_key, pow_solve,
 };
-use flink_net::{PeerId, RpcKind};
+use flink_net::{NodeHandle, PeerId, RpcKind};
 use flink_store::Store;
 use flink_types::limits::MAX_FILE_SIZE;
 use flink_types::{decode_limited, encode_canonical, pb, round_up_to_hour};
 
-use crate::{CoreError, FlinkClient};
+use crate::flink_client::connect_device;
+use crate::{CoreError, FlinkClient, SharedBlobs};
 
 /// Blobs are kept for 14 days (spec section 4).
 pub const BLOB_TTL_HOURS: u64 = 14 * 24;
@@ -124,10 +127,18 @@ fn unique_path(dir: &Path, name: &str) -> Result<PathBuf, CoreError> {
 fn finish_part(part: &Path, dir: &Path, name: &str) -> Result<PathBuf, CoreError> {
     loop {
         let target = unique_path(dir, name)?;
-        // A hard link fails if the target exists, so a file created meanwhile is not replaced.
-        match fs::hard_link(part, &target) {
-            Ok(()) => {
-                fs::remove_file(part).map_err(io_err)?;
+        // Creating it fails if it exists, so a file made meanwhile is not replaced. (A hard link
+        // would do both steps at once, but Android and FAT drives refuse them.)
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+        {
+            Ok(_) => {
+                if let Err(e) = fs::rename(part, &target) {
+                    let _ = fs::remove_file(&target);
+                    return Err(io_err(e));
+                }
                 return Ok(target);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -158,7 +169,73 @@ impl<S: Store> FlinkClient<S> {
         self.max_file_size = bytes.min(MAX_FILE_SIZE);
     }
 
-    fn blob_store(&self) -> Result<&crate::flink_client::SharedBlobs, CoreError> {
+    /// Everything a transfer needs, without the account: it can run on any task.
+    pub fn transfer(&self) -> FileTransfer {
+        FileTransfer {
+            net: self.net.clone(),
+            blobs: self.blobs.clone(),
+            share_downloads: self.share_downloads,
+            blob_pow_bits: self.blob_pow_bits,
+            max_file_size: self.max_file_size,
+            fetched: Arc::default(),
+        }
+    }
+
+    /// See [`FileTransfer::share_file`].
+    pub async fn share_file(
+        &self,
+        reader: impl Read,
+        name: &str,
+        mime: &str,
+        size: u64,
+        relays: usize,
+        now: u64,
+    ) -> Result<pb::FileManifest, CoreError> {
+        self.transfer()
+            .share_file(reader, name, mime, size, relays, now)
+            .await
+    }
+
+    /// See [`FileTransfer::fetch_file`].
+    pub async fn fetch_file(
+        &self,
+        manifest: &pb::FileManifest,
+        extra_sources: &[PeerId],
+        dir: &Path,
+        now: u64,
+    ) -> Result<SavedFile, CoreError> {
+        self.transfer()
+            .fetch_file(manifest, extra_sources, dir, now)
+            .await
+    }
+}
+
+/// Sends and fetches files. Holds no account data.
+#[derive(Clone)]
+pub struct FileTransfer {
+    pub(crate) net: NodeHandle,
+    pub(crate) blobs: Option<SharedBlobs>,
+    pub(crate) share_downloads: bool,
+    blob_pow_bits: u32,
+    max_file_size: u64,
+    /// Chunks of the running download that are done (for a progress display).
+    pub fetched: Arc<AtomicU32>,
+}
+
+impl FileTransfer {
+    /// For a server, which has no account.
+    pub fn for_server(net: NodeHandle, blobs: SharedBlobs) -> Self {
+        Self {
+            net,
+            blobs: Some(blobs),
+            share_downloads: true,
+            blob_pow_bits: flink_mailbox::BLOB_POW_BITS,
+            max_file_size: MAX_FILE_SIZE,
+            fetched: Arc::default(),
+        }
+    }
+
+    fn blob_store(&self) -> Result<&SharedBlobs, CoreError> {
         self.blobs
             .as_ref()
             .ok_or_else(|| file_err("no blob store on this device"))
@@ -199,7 +276,7 @@ impl<S: Store> FlinkClient<S> {
         })
     }
 
-    fn encrypt_to_store(
+    pub(crate) fn encrypt_to_store(
         &self,
         mut reader: impl Read,
         key: &SecretBytes<32>,
@@ -241,13 +318,13 @@ impl<S: Store> FlinkClient<S> {
         Ok((id, hashes))
     }
 
-    async fn blob_call(
+    pub(crate) async fn blob_call(
         &self,
         peer: PeerId,
         request: pb::blob_request::Request,
     ) -> Result<pb::BlobResponse, CoreError> {
         // Clients are not in the routing table: find them through their presence record.
-        if !self.try_connect(peer).await {
+        if !connect_device(&self.net, peer).await {
             return Err(CoreError::Net("source not reachable".into()));
         }
         let bytes = encode_canonical(&pb::BlobRequest {
@@ -259,7 +336,7 @@ impl<S: Store> FlinkClient<S> {
     }
 
     /// Uploads a blob to the relays closest to its id; returns those that took every chunk.
-    async fn upload_to_relays(
+    pub(crate) async fn upload_to_relays(
         &self,
         id: &[u8; 32],
         hashes: &[[u8; 32]],
@@ -411,6 +488,7 @@ impl<S: Store> FlinkClient<S> {
         let mut fetched = 0u32;
         for (index, expected) in (0..count).zip(&hashes) {
             if state.done(index) {
+                self.fetched.fetch_add(1, Ordering::Relaxed);
                 continue;
             }
             let data = self
@@ -439,6 +517,7 @@ impl<S: Store> FlinkClient<S> {
                     .put(&put);
             }
             fetched = fetched.saturating_add(1);
+            self.fetched.fetch_add(1, Ordering::Relaxed);
         }
         drop(part);
         let name = sanitize_file_name(&manifest.name);
@@ -516,5 +595,26 @@ impl<S: Store> FlinkClient<S> {
         Err(file_err(
             "no source sent a valid chunk; the download can be resumed later",
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[test]
+    fn finished_file_never_replaces_another() {
+        let dir = std::env::temp_dir().join(format!("flink-finish-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("a.txt"), "old").unwrap();
+        let part = dir.join("x.part");
+        fs::write(&part, "new").unwrap();
+        let path = finish_part(&part, &dir, "a.txt").unwrap();
+        assert_eq!(path, dir.join("a (2).txt"));
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert_eq!(fs::read(dir.join("a.txt")).unwrap(), b"old");
+        assert!(!part.exists());
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

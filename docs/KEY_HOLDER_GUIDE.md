@@ -69,13 +69,40 @@ The release manager runs `ceremony combine manifest manifest.pb manifest.signed 
 and `ceremony verify-manifest keys.json manifest.signed`; anybody can repeat the check.
 Five distinct holders are needed; a holder who signs twice is counted once.
 
-## 5. Rotate the master set
+## 4a. The same in the app (easier, less safe)
 
-When a key is lost, a holder leaves, or keys are old: the release manager makes the new
-`keys.json` (nine distinct keys, a higher set id) and
-`ceremony make-rotation keys.json new_keys.json <created_at> rotation.pb`. Five holders of
-the **current** set sign with `ceremony rotate`. A manifest may also carry the next set in
-`next_master_set`; then the manifest signatures authorize it.
+Settings > Updates > "For key holders" does all of this with buttons (D-069):
+
+1. Each of the nine creates a key there and sends the **public** key to the person who builds
+   Flink. The backup file in Downloads has the format of `master.key`: move it to a USB stick.
+2. One of you chooses the finished program files and the version ("Prepare update").
+3. Send the draft to another key holder in a chat. They press "Review update", get the exact file
+   with "Get file", test or rebuild it, sign, and send the draft on. The signatures add up.
+4. With five signatures anyone of you presses "Publish". The apps find it, load the file
+   from each other, check it, and offer the restart.
+
+**The difference:** the key is then on a computer that is online. Malware there could steal it
+once you type its passphrase. One stolen key cannot sign an update, five can. For a project
+with many users keep at least five keys on offline devices and use sections 1 to 4.
+
+## 5. Replace the keys now and then
+
+In the app (Settings > Updates > For key holders):
+
+1. Every holder presses the button to renew their key and picks a passphrase. The old key signs
+   the new one, so the others can see that it really comes from the same person.
+2. The holders send each other the file with the renewals, like an update draft.
+3. Five holders sign the change with their **old** keys, and one of them publishes it.
+
+Keys that nobody renewed stay valid. All apps and servers then switch to the new set. Replaced keys can sign nothing any more; only the
+newest update from before the change stays valid. Delete old key files and paper copies.
+
+A holder who lost the old key can still take part: the new key is shown as **not confirmed**. Call
+that person and compare the key before you sign.
+
+With the offline tool instead: make the new `keys.json` (nine distinct keys, a higher set id) and
+`ceremony make-rotation keys.json new_keys.json <created_at> rotation.pb`; five holders of the
+current set sign with `ceremony rotate`.
 
 ## 6. If something goes wrong
 

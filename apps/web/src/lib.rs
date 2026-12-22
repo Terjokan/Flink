@@ -47,6 +47,7 @@ pub fn status_without_core(has_snapshot: bool) -> String {
         locked: has_snapshot,
         network: false,
         platform: "web",
+        password: false,
     };
     serde_json::to_string(&s).unwrap_or_default()
 }

@@ -6,7 +6,7 @@ set -eu
 cd "$(dirname "$0")/.."
 IMAGE="docker.io/library/rust:1.98.1-slim-bookworm@sha256:ff521445a372125ed4f76e1453a1f8098f2d05332d1601d30db1c1f62757e730"
 EPOCH=$(git log -1 --format=%ct)
-BINS="flink-node ceremony"
+BINS="flink-server ceremony"
 
 build_once() {
     local out="$1"
@@ -16,11 +16,11 @@ build_once() {
     if [ "${FLINK_REPRO_LOCAL:-0}" = "1" ]; then
         (cd "$src" && SOURCE_DATE_EPOCH="$EPOCH" CARGO_TARGET_DIR="$src/target" \
             RUSTFLAGS="--remap-path-prefix=$src=/build --remap-path-prefix=$HOME/.cargo=/cargo -C strip=symbols" \
-            cargo build --locked --release -p flink-node -p flink-ceremony)
+            cargo build --locked --release -p flink-server -p flink-ceremony)
     else
         docker run --rm -v "$src:/build" -w /build -e SOURCE_DATE_EPOCH="$EPOCH" \
             -e RUSTFLAGS="--remap-path-prefix=/build=/build --remap-path-prefix=/usr/local/cargo=/cargo -C strip=symbols" \
-            "$IMAGE" sh -c 'apt-get update -qq && apt-get install -y -qq protobuf-compiler >/dev/null && cargo build --locked --release -p flink-node -p flink-ceremony'
+            "$IMAGE" sh -c 'apt-get update -qq && apt-get install -y -qq protobuf-compiler >/dev/null && cargo build --locked --release -p flink-server -p flink-ceremony'
     fi
     mkdir -p "$out"
     for b in $BINS; do cp "$src/target/release/$b" "$out/"; done

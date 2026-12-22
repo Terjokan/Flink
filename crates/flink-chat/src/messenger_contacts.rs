@@ -162,6 +162,27 @@ impl<S: Store> Messenger<S> {
             .await?
             .ok_or(ChatError::UnknownContact)?;
         c.state = pb::ContactState::Blocked as i32;
+        self.save_contact(&c).await?;
+        self.clear_outbox_of(contact_id).await
+    }
+
+    /// Takes a block back. The contact returns to where it was: accepted, or a request that
+    /// still waits for an answer. What was sent in the meantime is gone.
+    pub async fn unblock_contact(&mut self, contact_id: &[u8; 32]) -> Result<(), ChatError> {
+        let mut c = self
+            .load_contact(contact_id)
+            .await?
+            .ok_or(ChatError::UnknownContact)?;
+        if c.state != pb::ContactState::Blocked as i32 {
+            return Err(ChatError::NotAllowed);
+        }
+        let has_mailbox = c.devices.iter().any(|d| !d.mailbox_secret.is_empty());
+        c.state = match (has_mailbox, c.our_token_hash.is_empty()) {
+            // They asked and we never answered.
+            (true, true) => pb::ContactState::Pending,
+            (true, false) => pb::ContactState::Accepted,
+            (false, _) => pb::ContactState::Requested,
+        } as i32;
         self.save_contact(&c).await
     }
 

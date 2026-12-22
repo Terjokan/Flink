@@ -10,7 +10,8 @@
 use flink_chat::{ChatEvent, Messenger, decode_invite_link, encode_invite_link};
 use flink_crypto::SecretBytes;
 use flink_mailbox::{HolderConfig, MailboxHolder, MailboxOwner, envelope_id};
-use flink_store::SqlStore;
+use flink_store::{SqlStore, Store, Table};
+use flink_types::encode_canonical;
 use flink_types::pb;
 use futures_executor::block_on;
 
@@ -32,8 +33,9 @@ fn holder() -> MailboxHolder {
 }
 
 fn register(h: &mut MailboxHolder, m: &Messenger<SqlStore>) {
-    h.create(&m.mailbox().create_request(0, 4, false)).unwrap();
-    h.create(&m.contact_mailbox().create_request(0, 4, true))
+    h.create(&m.mailbox().create_request(0, 4, false), 0)
+        .unwrap();
+    h.create(&m.contact_mailbox().create_request(0, 4, true), 0)
         .unwrap();
 }
 
@@ -392,4 +394,66 @@ fn restore_from_recovery_code() {
         )),
         Err(flink_chat::ChatError::BadRecoveryCode)
     ));
+}
+
+/// The records hold no readable text, older ones are converted, and a message that no server
+/// took keeps its mark.
+#[test]
+fn history_is_sealed_and_the_outbox_keeps_track() {
+    let m = block_on(Messenger::create(store("sealed"), "Sam", "peer", NOW)).unwrap();
+    let chat = [7u8; 32];
+    let message = |id: u8, text: &str| pb::StoredMessage {
+        message_id: vec![id; 16],
+        chat_id: chat.to_vec(),
+        outgoing: true,
+        sent_at: NOW + u64::from(id),
+        text: text.into(),
+        ..Default::default()
+    };
+    let old = message(1, "written by an older version");
+    let key = [chat.as_slice(), &old.sent_at.to_be_bytes(), &old.message_id].concat();
+    block_on(
+        m.store()
+            .put(Table::Messages, &key, &encode_canonical(&old)),
+    )
+    .unwrap();
+    assert_eq!(block_on(m.history(&chat)).unwrap(), vec![old.clone()]);
+    block_on(m.seal_old_messages()).unwrap();
+    block_on(m.save_message(&message(2, "a new secret"))).unwrap();
+    let rows = block_on(m.store().list(Table::Messages, b"", 10)).unwrap();
+    assert_eq!(rows.len(), 2);
+    for (_, v) in &rows {
+        for word in ["older", "secret"] {
+            assert!(!v.windows(word.len()).any(|w| w == word.as_bytes()));
+        }
+    }
+    let texts = |limit| -> Vec<String> {
+        let page = block_on(m.history_page(&chat, limit)).unwrap();
+        page.into_iter().map(|x| x.text).collect()
+    };
+    assert_eq!(texts(10), ["written by an older version", "a new secret"]);
+    assert_eq!(texts(1), ["a new secret"]);
+    let (last, _) = block_on(m.chat_summary(&chat)).unwrap();
+    assert_eq!(last.unwrap().text, "", "the summary opens nothing");
+
+    let e = flink_chat::OutgoingEnvelope {
+        mailbox_id: [1; 32],
+        frame: vec![1, 2, 3],
+        peer_id: None,
+        contact_request: false,
+    };
+    block_on(m.queue_envelope(&e, Some(&(chat, [2; 16])), NOW)).unwrap();
+    assert!(
+        block_on(m.waiting_messages(&chat))
+            .unwrap()
+            .contains([2u8; 16].as_slice())
+    );
+    let waiting = block_on(m.outbox()).unwrap();
+    assert_eq!((waiting.len(), &waiting[0].1.frame), (1, &e.frame));
+    block_on(m.remove_from_outbox(&waiting[0].0)).unwrap();
+    block_on(m.mark_failed(&chat, &[2; 16])).unwrap();
+    assert!(block_on(m.outbox()).unwrap().is_empty());
+    let page = block_on(m.history(&chat)).unwrap();
+    assert_eq!((page[0].failed, page[1].failed), (false, true));
+    assert_eq!(page[1].text, "a new secret");
 }

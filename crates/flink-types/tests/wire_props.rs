@@ -120,6 +120,7 @@ fn master_set_must_have_nine_keys() {
         from_set_id: 0,
         next: Some(set(n)),
         created_at: 1,
+        current_manifest: vec![7; 32],
     };
     assert!(decode_canonical::<pb::MasterRotation>(&encode_canonical(&rot(9))).is_ok());
     assert!(decode_canonical::<pb::MasterRotation>(&encode_canonical(&rot(8))).is_err());

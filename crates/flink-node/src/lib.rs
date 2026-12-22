@@ -34,7 +34,7 @@ pub async fn start_full_node(
     node_quota: u64,
     configure: impl FnOnce(&mut HolderConfig),
 ) -> Result<FullNode, NetError> {
-    start_node_with(config, node_quota, configure, None).await
+    start_node_with(config, node_quota, configure, None, None).await
 }
 
 /// Like [`start_full_node`], and also holds file blobs in `dir` within `blob_cfg.node_quota`.
@@ -51,6 +51,27 @@ pub async fn start_blob_node(
         node_quota,
         configure,
         Some(Arc::new(Mutex::new(blobs))),
+        None,
+    )
+    .await
+}
+
+/// A server that keeps everything on disk: waiting messages (in `mailboxes`) and file chunks
+/// (in `blobs`) are still there after a restart.
+pub async fn start_persistent_node(
+    config: NetConfig,
+    node_quota: u64,
+    mailboxes: &std::path::Path,
+    blobs: &std::path::Path,
+    blob_cfg: BlobHolderConfig,
+) -> Result<FullNode, NetError> {
+    let blobs = BlobHolder::open(blobs, blob_cfg).map_err(|_| NetError::Transport)?;
+    start_node_with(
+        config,
+        node_quota,
+        |_| {},
+        Some(Arc::new(Mutex::new(blobs))),
+        Some(mailboxes),
     )
     .await
 }
@@ -60,12 +81,17 @@ async fn start_node_with(
     node_quota: u64,
     configure: impl FnOnce(&mut HolderConfig),
     blobs: Option<Arc<Mutex<BlobHolder>>>,
+    mailboxes: Option<&std::path::Path>,
 ) -> Result<FullNode, NetError> {
     let peer_bytes = config.keypair.public().to_peer_id().to_bytes();
     let (handle, inbound) = start_node(config).await?;
     let mut cfg = HolderConfig::new(peer_bytes, node_quota);
     configure(&mut cfg);
-    let holder = Arc::new(Mutex::new(MailboxHolder::new(cfg)));
+    let holder = match mailboxes {
+        Some(dir) => MailboxHolder::open(cfg, dir, now_unix()).map_err(|_| NetError::Transport)?,
+        None => MailboxHolder::new(cfg),
+    };
+    let holder = Arc::new(Mutex::new(holder));
     tokio::spawn(serve(inbound, holder.clone(), blobs.clone()));
     Ok(FullNode {
         handle,

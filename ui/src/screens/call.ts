@@ -3,7 +3,7 @@
 // layer (spec section 4). Without RTCRtpScriptTransform the call does not start: media is
 // never sent with only the transport encryption.
 import type { App, Screen } from "../app.js";
-import { screenHeader } from "../app.js";
+import { avatar, button } from "../app.js";
 import type { CallEvent, CallKey, UiEvent } from "../core_api.js";
 import { base64ToBytes, h } from "../dom.js";
 import { t } from "../i18n.js";
@@ -20,6 +20,11 @@ function hexToBytes(hex: string): Uint8Array {
   const out = new Uint8Array(hex.length / 2);
   for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
   return out;
+}
+
+// Without this browser feature the frames could not be encrypted by us, so there are no calls.
+export function callsSupported(): boolean {
+  return typeof (globalThis as { RTCRtpScriptTransform?: unknown }).RTCRtpScriptTransform !== "undefined";
 }
 
 export function callScreen(peer: string, name: string, offer: CallEvent | null): Screen {
@@ -55,7 +60,7 @@ export function callScreen(peer: string, name: string, offer: CallEvent | null):
   }
 
   async function setup(app: App): Promise<void> {
-    if (typeof (globalThis as { RTCRtpScriptTransform?: unknown }).RTCRtpScriptTransform === "undefined") {
+    if (!callsSupported()) {
       app.say(t("call.unsupported"));
       if (offer) void app.core.call("call_hangup", { callId });
       return app.show(chatScreen(peer, name, false));
@@ -164,25 +169,23 @@ export function callScreen(peer: string, name: string, offer: CallEvent | null):
         const tracks = kind === "audio" ? stream?.getAudioTracks() : stream?.getVideoTracks();
         const enabled = !(tracks?.[0]?.enabled ?? true);
         tracks?.forEach((tr) => (tr.enabled = enabled));
-        btn.textContent = enabled ? on : off;
+        const label = btn.querySelector("span");
+        if (label) label.textContent = enabled ? on : off;
         btn.setAttribute("aria-pressed", String(!enabled));
       };
-      const mute = h("button", { attrs: { type: "button", class: "secondary", "aria-pressed": "false" } }, t("action.mute"));
-      mute.addEventListener("click", () => toggle("audio", mute, t("action.mute"), t("action.unmute")));
-      const cam = h("button", { attrs: { type: "button", class: "secondary", "aria-pressed": "false" } }, t("action.camera_off"));
-      cam.addEventListener("click", () => toggle("video", cam, t("action.camera_off"), t("action.camera_on")));
+      const mute: HTMLButtonElement = button(t("action.mute"), "secondary", () => toggle("audio", mute, t("action.mute"), t("action.unmute")), "mic");
+      const cam: HTMLButtonElement = button(t("action.camera_off"), "secondary", () => toggle("video", cam, t("action.camera_off"), t("action.camera_on")), "video");
       view = h(
         "main",
         { attrs: { class: "call" } },
-        screenHeader(t("call.title", { name })),
-        statusLine,
+        h("header", null, avatar(name, peer), h("div", null, h("h1", null, t("call.title", { name })), statusLine)),
         h("div", { attrs: { class: "videos" } }, remote, local),
         h(
           "div",
           { attrs: { class: "actions" } },
           mute,
           cam,
-          h("button", { attrs: { type: "button", class: "primary danger" }, on: { click: () => stop(app, true) } }, t("action.hang_up")),
+          button(t("action.hang_up"), "danger", () => stop(app, true), "phone-off"),
         ),
       );
       void setup(app).catch(() => stop(app, true));

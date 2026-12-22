@@ -16,11 +16,11 @@ mod ui_error;
 mod views;
 
 pub use image_info::{ImageInfo, MAX_PREVIEW_PIXELS, image_info};
-pub use local_commands::{event_view, local_command};
+pub use local_commands::{event_view, invite_link, local_command};
 pub use ui_error::UiError;
 pub use views::{
-    ContactView, FileView, GroupView, MessageView, Profile, QrView, SavedFileView, StatusView,
-    UiEventView,
+    ChatSummaryView, ContactView, FileView, GroupMemberView, GroupView, MessageView, Profile,
+    QrView, SavedFileView, StatusView, UiEventView,
 };
 
 use serde_json::Value;

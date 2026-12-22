@@ -362,6 +362,8 @@ impl NodeLoop {
             Command::Dial(addr, tx) => {
                 let opts = libp2p::swarm::dial_opts::DialOpts::unknown_peer_id()
                     .address(addr)
+                    // Not from the listening port: Windows sockets can refuse that.
+                    .allocate_new_port()
                     .build();
                 let id = opts.connection_id();
                 match self.swarm.dial(opts) {

@@ -456,6 +456,15 @@ impl<S: Store> Messenger<S> {
         })
     }
 
+    /// Makes every invite handed out so far useless; people who are contacts stay contacts.
+    pub async fn revoke_invites(&mut self) -> Result<(), ChatError> {
+        let store = self.signal.store();
+        for (key, _) in store.list(Table::Settings, b"invite:", usize::MAX).await? {
+            store.delete(Table::Settings, &key).await?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn is_our_invite_token(&self, token: &[u8]) -> Result<bool, ChatError> {
         let key = [b"invite:".as_slice(), &send_token_hash(token)].concat();
         Ok(self

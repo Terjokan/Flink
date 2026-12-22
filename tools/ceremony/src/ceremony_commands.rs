@@ -6,12 +6,12 @@ use std::path::Path;
 use data_encoding::HEXLOWER;
 use flink_types::{decode_limited, encode_canonical, pb};
 use flink_update::{
-    MasterObject, MasterSet, SIGNATURES_REQUIRED, sign_master_object, verify_master_signed,
+    MasterObject, MasterSet, SIGNATURES_REQUIRED, create_master_key, open_master_key,
+    sign_master_object, verify_master_signed,
 };
 use serde_json::json;
 
 use crate::manifest_input::ManifestInput;
-use crate::master_key_file;
 
 type Res = Result<String, String>;
 
@@ -110,7 +110,7 @@ pub fn run(args: &[String]) -> Res {
 
 fn keygen(dir: &str) -> Res {
     let pass = passphrase()?;
-    let (key, file) = master_key_file::create(&pass)?;
+    let (key, file) = create_master_key(&pass).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(dir).map_err(|_| format!("cannot create {dir}"))?;
     let public = key.verifying_key().to_proto();
     let pub_json = json!({ "ed25519": HEXLOWER.encode(&public.ed25519), "ml_dsa_65": HEXLOWER.encode(&public.ml_dsa_65) });
@@ -166,6 +166,7 @@ fn make_rotation(keys: &str, new_keys: &str, created_at: &str, out: &str) -> Res
         from_set_id: current.set_id,
         next: Some(next.to_proto()),
         created_at,
+        current_manifest: Vec::new(),
     };
     write(out, &encode_canonical(&r))?;
     Ok(format!(
@@ -202,7 +203,7 @@ fn sign(key_file: &str, keys: &str, body: &str, out: &str, kind: pb::MasterObjec
             r.next.as_ref().map_or(0, |n| n.set_id)
         ),
     };
-    let key = master_key_file::open(&read(key_file)?, &passphrase()?)?;
+    let key = open_master_key(&read(key_file)?, &passphrase()?).map_err(|e| e.to_string())?;
     let index = set
         .index_of(key.verifying_key())
         .ok_or("this key is not in the given master set")?;

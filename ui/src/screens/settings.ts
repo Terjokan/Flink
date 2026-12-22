@@ -1,40 +1,89 @@
-// Settings: language and big text up front; everything else behind "advanced".
-import { field, screenHeader, type App, type Screen } from "../app.js";
-import type { UpdateStatus } from "../core_api.js";
-import { h } from "../dom.js";
+// Settings in named sections: account, appearance, connection, privacy, updates.
+import { ask, avatar, button, copyText, field, iconButton, type App, type Screen } from "../app.js";
+import { connectionPanel } from "../connection.js";
+import { lockPanel } from "../lock.js";
+import { releasePanel } from "../release.js";
+import { updatesPanel } from "../updates.js";
+import type { Settings } from "../core_api.js";
+import { h, icon } from "../dom.js";
 import { detectLang, setLang, t, type Lang } from "../i18n.js";
-import { homeScreen } from "./home.js";
+import { friendsScreen } from "./friends.js";
 
-export function applyBigText(on: boolean): void {
-  document.documentElement.classList.toggle("big-text", on);
+export type SettingsSection = "account" | "appearance" | "connection" | "privacy" | "lock" | "updates";
+const SECTIONS: [SettingsSection, string][] = [
+  ["account", "user"],
+  ["appearance", "palette"],
+  ["connection", "server"],
+  ["privacy", "shield"],
+  ["lock", "lock"],
+  ["updates", "info"],
+];
+const THEMES = ["dark", "light", "system"];
+
+export function applyLook(s: Settings): void {
+  const root = document.documentElement;
+  root.classList.toggle("big-text", s["big_text"] === "1");
+  for (const theme of THEMES) root.classList.toggle(`theme-${theme}`, (s["theme"] ?? "dark") === theme);
 }
 
-// Language and text size from the stored settings (they can be read only once unlocked).
+// Language and look from the stored settings (they can be read only once unlocked).
 export async function applyPrefs(app: App): Promise<void> {
   const s = await app.core.call("get_settings", {});
   await setLang(detectLang(s["lang"] ?? ""));
-  applyBigText(s["big_text"] === "1");
+  applyLook(s);
+  app.autoLock = Number(s["auto_lock"] ?? 0);
   document.title = t("app.title");
 }
 
-export function settingsScreen(): Screen {
+async function resetInvite(app: App): Promise<void> {
+  const sure = await ask(t("privacy.reset"), [t("privacy.reset_hint")], [
+    { label: t("action.cancel"), value: "no" },
+    { label: t("privacy.reset_button"), value: "yes", primary: true },
+  ]);
+  if (sure !== "yes") return;
+  try {
+    await app.core.call("reset_invite", {});
+    app.say(t("privacy.reset_done"));
+    app.refresh();
+  } catch (e) {
+    app.fail(e);
+  }
+}
+
+function blockedList(app: App): HTMLElement {
+  const people = app.data.contacts.filter((c) => c.state === "blocked");
+  const unblock = async (id: string, name: string): Promise<void> => {
+    try {
+      await app.core.call("unblock_contact", { id });
+      app.say(t("privacy.unblocked", { name }));
+      app.refresh();
+    } catch (e) {
+      app.fail(e);
+    }
+  };
+  return h(
+    "div",
+    { attrs: { class: "stack" } },
+    h("h3", null, t("privacy.blocked")),
+    people.length
+      ? h("ul", { attrs: { class: "friends" } }, ...people.map((c) => h("li", { attrs: { class: "friend" } }, avatar(c.name, c.id, "small"), h("span", { attrs: { class: "row-text name" } }, c.name), button(t("privacy.unblock"), "secondary", () => void unblock(c.id, c.name)))))
+      : h("p", { attrs: { class: "hint" } }, t("privacy.blocked_none")),
+  );
+}
+
+export function settingsScreen(section: SettingsSection): Screen {
+  // Follows server changes while the connection is shown; the other sections hold still.
+  let drawn = "";
+  let view: HTMLElement | null = null;
   return {
     async render(app: App) {
+      const state = JSON.stringify([section, document.documentElement.lang, app.data.network, app.status.password, app.data.contacts.filter((c) => c.state === "blocked")]);
+      if (view && drawn === state) return view;
       const s = await app.core.call("get_settings", {});
-      const updates = await app.core.call("update_status", {}).catch((): UpdateStatus => ({ enabled: false }));
-      // A quiet line, never a dialog: an old or missing manifest never blocks messaging.
-      const updateLine = h(
-        "p",
-        { attrs: { class: "hint" } },
-        !updates.enabled
-          ? t("settings.updates_off")
-          : updates.stale
-            ? t("settings.updates_stale")
-            : updates.latest_version
-              ? t("settings.updates_latest", { v: updates.latest_version })
-              : t("settings.updates_none"),
-      );
       const save = async (key: string, value: string): Promise<void> => {
+        s[key] = value;
+        applyLook(s);
+        app.autoLock = Number(s["auto_lock"] ?? 0);
         try {
           await app.core.call("set_setting", { key, value });
           app.say(t("settings.saved"));
@@ -42,63 +91,117 @@ export function settingsScreen(): Screen {
           app.fail(e);
         }
       };
-      const langSel = h("select", null, h("option", { attrs: { value: "de" } }, "Deutsch"), h("option", { attrs: { value: "en" } }, "English"));
-      langSel.value = s["lang"] === "de" || s["lang"] === "en" ? s["lang"] : document.documentElement.lang;
-      langSel.addEventListener("change", () => {
-        void (async () => {
-          await save("lang", langSel.value);
-          await setLang(langSel.value as Lang);
-          app.refresh();
-        })();
-      });
-      const big = h("input", { attrs: { type: "checkbox", checked: s["big_text"] === "1" } });
-      big.addEventListener("change", () => {
-        applyBigText(big.checked);
-        void save("big_text", big.checked ? "1" : "0");
-      });
-      const hide = h("input", { attrs: { type: "checkbox", checked: s["hide_my_ip"] === "1" } });
-      hide.addEventListener("change", () => void save("hide_my_ip", hide.checked ? "1" : "0"));
-      const keep = h(
-        "select",
-        null,
-        h("option", { attrs: { value: "0" } }, t("settings.keep_forever")),
-        h("option", { attrs: { value: "30" } }, t("settings.keep_days", { n: 30 })),
-        h("option", { attrs: { value: "365" } }, t("settings.keep_days", { n: 365 })),
-      );
-      keep.value = s["retention_days"] ?? "0";
-      keep.addEventListener("change", () => void save("retention_days", keep.value));
-      const recovery = h("p", { attrs: { class: "recovery", "aria-live": "polite" } });
-      const showRecovery = async (): Promise<void> => {
-        try {
-          recovery.textContent = (await app.core.call("recovery_code", {})).code;
-        } catch (e) {
-          app.fail(e);
-        }
+      const select = (key: string, options: [string, string][], value: string, after?: (v: string) => Promise<void>): HTMLSelectElement => {
+        const el = h("select", null, ...options.map(([v, label]) => h("option", { attrs: { value: v } }, label)));
+        el.value = value;
+        el.addEventListener("change", () => void save(key, el.value).then(() => after?.(el.value)));
+        return el;
       };
-      const check = (id: string, label: string, box: HTMLInputElement, hint?: string): HTMLElement => {
-        box.id = id;
-        return h("div", { attrs: { class: "field check" } }, box, h("label", { attrs: { for: id } }, label), hint ? h("p", { attrs: { class: "hint" } }, hint) : null);
+      const check = (id: string, key: string, label: string, hint?: string): HTMLElement => {
+        const box = h("input", { attrs: { type: "checkbox", class: "switch", id, checked: s[key] === "1" } });
+        if (hint) box.setAttribute("aria-describedby", `${id}-hint`);
+        box.addEventListener("change", () => void save(key, box.checked ? "1" : "0"));
+        return h("div", { attrs: { class: "field check" } }, h("div", null, h("label", { attrs: { for: id } }, label), hint ? h("p", { attrs: { class: "hint", id: `${id}-hint` } }, hint) : null), box);
       };
-      return h(
-        "main",
-        null,
-        screenHeader(t("settings.title"), () => app.show(homeScreen())),
-        field("lang", t("settings.language"), langSel),
-        check("big", t("settings.big_text"), big),
-        h(
-          "details",
-          null,
-          h("summary", null, t("settings.advanced")),
-          field("keep", t("settings.retention"), keep, t("settings.retention_hint")),
-          check("hide", t("settings.hide_my_ip"), hide, t("settings.hide_my_ip_hint")),
-          h("h2", null, t("settings.recovery")),
-          h("p", { attrs: { class: "hint" } }, t("settings.recovery_hint")),
-          h("button", { attrs: { type: "button", class: "secondary" }, on: { click: () => void showRecovery() } }, t("action.show_recovery")),
-          recovery,
-          h("h2", null, t("settings.updates")),
-          updateLine,
-        ),
+      const body: Record<SettingsSection, () => Promise<(HTMLElement | null)[]>> = {
+        account: async () => {
+          const { profile } = app.data;
+          const place = h("div", { attrs: { class: "stack", "aria-live": "polite" } });
+          const show = async (): Promise<void> => {
+            try {
+              const { code } = await app.core.call("recovery_code", {});
+              place.replaceChildren(h("p", { attrs: { class: "recovery" } }, code), button(t("action.copy"), "secondary", () => void copyText(app, code), "copy"));
+            } catch (e) {
+              app.fail(e);
+            }
+          };
+          return [
+            h("div", { attrs: { class: "card profile" } }, avatar(profile.name, profile.accountId, "large"), h("div", null, h("p", { attrs: { class: "name" } }, profile.name), h("p", { attrs: { class: "hint" } }, t("settings.account_hint")))),
+            h("section", { attrs: { class: "card" } }, h("h2", null, t("settings.recovery")), h("p", { attrs: { class: "hint" } }, t("settings.recovery_hint")), button(t("action.show_recovery"), "secondary", () => void show()), place),
+          ];
+        },
+        appearance: async () => [
+          field("theme", t("settings.theme"), select("theme", THEMES.map((v) => [v, t(`settings.theme_${v}`)]), s["theme"] ?? "dark")),
+          field(
+            "lang",
+            t("settings.language"),
+            select("lang", [["de", "Deutsch"], ["en", "English"]], document.documentElement.lang, async (v) => {
+              await setLang(v as Lang);
+              app.refresh();
+            }),
+          ),
+          check("big", "big_text", t("settings.big_text"), t("settings.big_text_hint")),
+        ],
+        connection: async () => [connectionPanel(app)],
+        privacy: async () => [
+          h(
+            "section",
+            { attrs: { class: "card wide" } },
+            h("h2", null, t("privacy.who")),
+            check("requests", "requests", t("privacy.requests"), t("privacy.requests_hint")),
+            h("div", { attrs: { class: "field check" } }, h("div", null, h("strong", null, t("privacy.reset")), h("p", { attrs: { class: "hint" } }, t("privacy.reset_hint"))), button(t("privacy.reset_button"), "secondary", () => void resetInvite(app))),
+            blockedList(app),
+          ),
+          check("previews", "previews", t("privacy.previews"), t("privacy.previews_hint")),
+          field(
+            "keep",
+            t("settings.retention"),
+            select("retention_days", [["0", t("settings.keep_forever")], ["30", t("settings.keep_days", { n: 30 })], ["365", t("settings.keep_days", { n: 365 })]], s["retention_days"] ?? "0"),
+            t("settings.retention_hint"),
+          ),
+          check("hide", "hide_my_ip", t("settings.hide_my_ip"), t("settings.hide_my_ip_hint")),
+        ],
+        lock: async () => [
+          app.status.platform === "web" ? h("p", { attrs: { class: "callout" } }, t("lock.web")) : null,
+          ...(app.status.platform === "web"
+            ? []
+            : lockPanel(
+                app,
+                app.status.password
+                  ? field(
+                      "auto",
+                      t("lock.auto"),
+                      select("auto_lock", [["0", t("lock.never")], ...["1", "5", "15", "60"].map((n): [string, string] => [n, t("lock.minutes", { n })])], s["auto_lock"] ?? "0"),
+                      t("lock.auto_hint"),
+                    )
+                  : null,
+              )),
+        ],
+        updates: async () => (app.status.platform === "web" ? [h("p", null, t("update.web"))] : [updatesPanel(app), check("auto_update", "auto_update", t("update.auto"), t("update.auto_hint")), releasePanel(app)]),
+      };
+      const close = (): void => app.show(friendsScreen());
+      const nav = h(
+        "nav",
+        { attrs: { class: "settings-nav", "aria-label": t("settings.title") } },
+        h("p", { attrs: { class: "nav-title" } }, t("settings.title")),
+        ...SECTIONS.map(([id, iconName]) => {
+          const attrs: Record<string, string | boolean> = { type: "button", class: "row slim" };
+          if (id === section) attrs["aria-current"] = "page";
+          return h("button", { attrs, on: { click: () => app.show(settingsScreen(id)) } }, icon(iconName), h("span", { attrs: { class: "row-text" } }, t(`settings.${id}`)));
+        }),
       );
+      const scroll = view?.querySelector(".settings-body")?.scrollTop ?? 0;
+      const content = h("div", { attrs: { class: "settings-body" } }, h("div", { attrs: { class: "settings-inner" } }, h("header", null, h("h1", null, t(`settings.${section}`)), iconButton("close", t("action.close"), close)), ...(await body[section]())));
+      drawn = state;
+      if (view) {
+        const focused = view.contains(document.activeElement) ? document.activeElement?.id : "";
+        view.replaceChildren(nav, content);
+        content.scrollTop = scroll;
+        if (focused) document.getElementById(focused)?.focus();
+        return view;
+      }
+      const page = h("main", { attrs: { class: "settings" } }, nav, content);
+      view = page;
+      const onKey = (ev: KeyboardEvent): void => {
+        if (!page.isConnected) return document.removeEventListener("keydown", onKey);
+        if (ev.key === "Escape" && !document.querySelector("dialog[open]")) close();
+      };
+      // After the page is shown: before that it would count as closed.
+      requestAnimationFrame(() => document.addEventListener("keydown", onKey));
+      return page;
+    },
+    onEvents(app: App, events) {
+      if (section === "connection" && events.some((e) => e.kind === "network")) app.refresh();
     },
   };
 }

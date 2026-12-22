@@ -68,6 +68,28 @@ message MasterRotation {
   uint64 from_set_id = 1;
   MasterSet next = 2;
   uint64 created_at = 3;
+  // SHA-256 of the body of the one manifest that stays valid although the old keys signed it.
+  bytes current_manifest = 4;
+}
+
+// A key holder replaces their own key (D-074). Both signatures cover this message without them.
+message MasterKeyRenewal {
+  uint64 from_set_id = 1;
+  uint32 key_index = 2;
+  HybridPublicKey next_key = 3;
+  uint64 created_at = 4;
+  // By the key that is replaced; missing when that key was lost.
+  HybridSignature by_old = 5;
+  // By the new key: whoever sent it really has it.
+  HybridSignature by_new = 6;
+}
+
+// A key change on its way between key holders. The rotation is computed from the renewals.
+message KeyChangeDraft {
+  repeated MasterKeyRenewal renewals = 1;
+  repeated MasterSignature signatures = 2;
+  // The newest signed update the sender knows, so that everyone signs the same change.
+  bytes newest_manifest = 3;
 }
 
 message MasterSigned {

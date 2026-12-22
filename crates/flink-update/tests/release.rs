@@ -7,8 +7,8 @@
 use flink_crypto::{HybridSigningKey, SecretBytes, blake3_hash, sha256};
 use flink_types::{encode_canonical, pb};
 use flink_update::{
-    MasterObject, MasterSet, UpdateError, UpdateState, sign_master_object, verify_artifact_bytes,
-    verify_master_signed,
+    MasterObject, MasterSet, UpdateError, UpdateState, merge_renewals, planned_rotation, renew_key,
+    renewal_is_valid, sign_master_object, verify_artifact_bytes, verify_master_signed,
 };
 
 const NOW: u64 = 1_800_000_000;
@@ -195,6 +195,7 @@ fn master_keys_sign_only_manifests_and_rotations() {
             from_set_id: 0,
             next: Some(set.to_proto()),
             created_at: NOW,
+            current_manifest: Vec::new(),
         }),
     ];
     for o in &objects {
@@ -352,6 +353,7 @@ fn rotation_to_a_new_set() {
         from_set_id: 1,
         next: Some(set_of(&old, 2).to_proto()),
         created_at: NOW,
+        current_manifest: Vec::new(),
     });
     assert!(
         state
@@ -386,4 +388,115 @@ fn production_set_is_not_the_test_set() {
             assert!(prod.index_of(test.key(i).unwrap()).is_none());
         }
     }
+}
+
+fn new_keys(first: u8) -> Vec<HybridSigningKey> {
+    let seeds: Vec<_> = (0..9).map(|i| SecretBytes::new([first + i; 32])).collect();
+    keys(&seeds)
+}
+
+/// Every holder renews with the old key; five sign the result; from then on the old keys count
+/// for nothing, except on the one manifest the change names. A client that missed several
+/// changes follows them in order and cannot skip one.
+#[test]
+fn renewed_keys_replace_the_old_ones_everywhere() {
+    let old = keys(&seeds_from("testdata/master_test_seeds.json"));
+    let set = set_of(&old, 0);
+    let mut state = UpdateState::new(set.clone());
+    let current = signed(
+        &MasterObject::Manifest(manifest(1, 0)),
+        &old,
+        &[0, 1, 2, 3, 4],
+    );
+    state.accept_manifest(&current, NOW).unwrap();
+
+    let second = new_keys(100);
+    let renewals: Vec<_> = (0..9u32)
+        .map(|i| {
+            let i_ = i as usize;
+            // Holder 9 lost the old key.
+            let by = (i != 8).then_some(&old[i_]);
+            renew_key(&set, i, by, &second[i_], NOW + u64::from(i)).unwrap()
+        })
+        .collect();
+    // Any order of collecting gives the same bytes to sign.
+    let there = merge_renewals(&set, &renewals[..4], &renewals[3..]).unwrap();
+    let back = merge_renewals(&set, &renewals[3..], &renewals[..4]).unwrap();
+    let change = planned_rotation(&state, &there).unwrap();
+    assert_eq!(change, planned_rotation(&state, &back).unwrap());
+
+    // Forgeries: another place, no proof of the new key, a stranger as the old key, an old key
+    // coming back as a new one, two different new keys for one place.
+    let mut wrong = renewals[0].clone();
+    wrong.key_index = 1;
+    assert!(!renewal_is_valid(&set, &wrong));
+    wrong = renewals[0].clone();
+    wrong.by_new = renewals[1].by_new.clone();
+    assert!(!renewal_is_valid(&set, &wrong));
+    let extra = new_keys(200);
+    assert!(renew_key(&set, 0, Some(&old[1]), &extra[0], NOW).is_err());
+    assert!(renew_key(&set, 0, Some(&old[0]), &old[5], NOW).is_err());
+    let other = renew_key(&set, 0, Some(&old[0]), &extra[0], NOW).unwrap();
+    assert!(merge_renewals(&set, &renewals, &[other]).is_err());
+    // One not signed by the old key never pushes out one that is.
+    let unsigned = renew_key(&set, 0, None, &extra[0], NOW).unwrap();
+    assert_eq!(merge_renewals(&set, &renewals, &[unsigned]).unwrap(), there);
+
+    let object = MasterObject::Rotation(change);
+    let four = signed(&object, &old, &[0, 1, 2, 3]);
+    assert_eq!(
+        state.accept_rotation(&four),
+        Err(UpdateError::NotEnoughSignatures)
+    );
+    let first_change = signed(&object, &old, &[0, 1, 2, 3, 4]);
+    let mut late = UpdateState::new(set.clone());
+    state.accept_rotation(&first_change).unwrap();
+    assert_eq!(state.master_set().set_id, 1);
+    assert_eq!(state.keys_since(), Some(NOW + 8));
+
+    // The old keys are out, even all nine of them.
+    let all: Vec<u32> = (0..9).collect();
+    for claimed in [0, 1] {
+        let by_old = signed(&MasterObject::Manifest(manifest(2, claimed)), &old, &all);
+        assert!(state.accept_manifest(&by_old, NOW).is_err());
+    }
+    assert!(state.accept_rotation(&first_change).is_err());
+    // A device that sees both only now takes the change first, and still gets the update
+    // that was current then, but nothing else from the old keys.
+    let stolen = signed(&MasterObject::Manifest(manifest(7, 0)), &old, &all);
+    late.accept_rotation(&first_change).unwrap();
+    assert!(late.accept_manifest(&stolen, NOW).is_err());
+    assert_eq!(
+        late.accept_manifest(&current, NOW)
+            .unwrap()
+            .manifest
+            .manifest_counter,
+        1
+    );
+
+    // The next change is signed by the new keys. Keys that stay are allowed.
+    let set1 = state.master_set().clone();
+    let third = new_keys(150);
+    let one = renew_key(&set1, 3, Some(&second[3]), &third[3], NOW + DAY).unwrap();
+    let change = MasterObject::Rotation(planned_rotation(&state, &[one]).unwrap());
+    let second_change = signed(&change, &second, &[4, 5, 6, 7, 8]);
+    state.accept_rotation(&second_change).unwrap();
+    let mut far_behind = UpdateState::new(set);
+    assert!(far_behind.accept_rotation(&second_change).is_err());
+    // What a client passes on is enough to catch up, also after it was stored.
+    let stored = UpdateState::from_record(&encode_canonical(&state.to_record())).unwrap();
+    let steps: Vec<_> = stored.rotations().collect();
+    assert_eq!(steps.iter().map(|s| s.0).collect::<Vec<_>>(), [0, 1]);
+    for (_, bytes) in steps {
+        assert!(bytes.len() < 64 * 1024);
+        let step: pb::MasterSigned = flink_types::decode_limited(bytes).unwrap();
+        far_behind.accept_rotation(&step).unwrap();
+    }
+    assert_eq!(far_behind.master_set().set_id, 2);
+    assert!(
+        far_behind
+            .master_set()
+            .index_of(second[3].verifying_key())
+            .is_none()
+    );
 }

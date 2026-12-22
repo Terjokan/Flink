@@ -12,7 +12,11 @@ use flink_crypto::{Context, blob_id, chunk_count, chunk_hash, pow_valid};
 use flink_types::limits::{MAX_CHUNK_CIPHERTEXT, MAX_FILE_SIZE};
 use flink_types::{decode_limited, encode_canonical, pb, round_up_to_hour};
 
+use crate::mailbox_files::write_atomic;
 use crate::{MAX_TTL_HOURS, MailboxError};
+
+/// Name of the file that describes a blob, next to its chunks.
+const INDEX: &str = "index";
 
 /// Proof of work to create a blob at a relay (about 260 000 BLAKE3 hashes).
 pub const BLOB_POW_BITS: u32 = 18;
@@ -88,16 +92,81 @@ fn reserved_bytes(size: u64, chunks: u32) -> u64 {
 }
 
 impl BlobHolder {
-    /// Opens (creates) the directory. Blobs from an earlier run are not reloaded.
-    //TODO: reload blob metadata after a restart (the chunk files are kept until expiry).
+    /// Opens (creates) the directory with the blobs of earlier runs. Folders without a
+    /// readable index are leftovers and are removed.
     pub fn open(dir: &Path, cfg: BlobHolderConfig) -> Result<Self, MailboxError> {
         fs::create_dir_all(dir).map_err(|_| MailboxError::Io)?;
-        Ok(Self {
+        let mut this = Self {
             dir: dir.to_path_buf(),
             cfg,
             used: 0,
             blobs: HashMap::new(),
+        };
+        for folder in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = folder.path();
+            let known = fs::read(path.join(INDEX))
+                .ok()
+                .and_then(|b| decode_limited::<pb::BlobCreate>(&b).ok())
+                .is_some_and(|c| {
+                    path.file_name()
+                        .is_some_and(|n| n.to_string_lossy() == HEXLOWER.encode(&c.blob_id))
+                        && this.register(&c).is_ok()
+                });
+            if !known && path.is_dir() {
+                let _ = fs::remove_dir_all(&path);
+            }
+        }
+        Ok(this)
+    }
+
+    /// Checks a blob's description and counts it against the quota.
+    fn register(&mut self, c: &pb::BlobCreate) -> Result<[u8; 32], MailboxError> {
+        let id = id32(&c.blob_id)?;
+        let hashes = c
+            .chunk_hashes
+            .iter()
+            .map(|h| id32(h))
+            .collect::<Result<Vec<_>, _>>()?;
+        if blob_id(&hashes) != id {
+            return Err(MailboxError::BadHash);
+        }
+        if c.size > self.cfg.max_blob_size {
+            return Err(MailboxError::TooLarge);
+        }
+        let count = chunk_count(c.size).map_err(|_| MailboxError::TooLarge)?;
+        if usize::try_from(count).ok() != Some(hashes.len()) {
+            return Err(MailboxError::Malformed);
+        }
+        if self.blobs.len() >= self.cfg.max_blobs {
+            return Err(MailboxError::NodeQuota);
+        }
+        let reserved = reserved_bytes(c.size, count);
+        if self.used.saturating_add(reserved) > self.cfg.node_quota {
+            return Err(MailboxError::NodeQuota);
+        }
+        self.used = self.used.saturating_add(reserved);
+        self.blobs.insert(
+            id,
+            BlobMeta {
+                hashes,
+                size: c.size,
+                expires_hour: c.expires_hour,
+                reserved,
+            },
+        );
+        Ok(id)
+    }
+
+    /// Whether every chunk of a blob is here.
+    pub fn is_complete(&self, id: &[u8; 32]) -> bool {
+        self.blobs.get(id).is_some_and(|m| {
+            (0..u32::try_from(m.hashes.len()).unwrap_or(0)).all(|i| self.chunk_path(id, i).exists())
         })
+    }
+
+    /// The ordered chunk hashes of a blob held here.
+    pub fn chunk_hashes(&self, id: &[u8; 32]) -> Option<Vec<[u8; 32]>> {
+        self.blobs.get(id).map(|m| m.hashes.clone())
     }
 
     pub fn used_bytes(&self) -> u64 {
@@ -124,44 +193,14 @@ impl BlobHolder {
         if self.blobs.contains_key(&id) {
             return Ok(());
         }
-        let hashes = c
-            .chunk_hashes
-            .iter()
-            .map(|h| id32(h))
-            .collect::<Result<Vec<_>, _>>()?;
-        if blob_id(&hashes) != id {
-            return Err(MailboxError::BadHash);
-        }
-        if c.size > self.cfg.max_blob_size {
-            return Err(MailboxError::TooLarge);
-        }
-        let count = chunk_count(c.size).map_err(|_| MailboxError::TooLarge)?;
-        if usize::try_from(count).ok() != Some(hashes.len()) {
-            return Err(MailboxError::Malformed);
-        }
         let now_hour = round_up_to_hour(now);
         if c.expires_hour < now_hour || c.expires_hour > now_hour.saturating_add(MAX_TTL_HOURS) {
             return Err(MailboxError::BadTtl);
         }
-        if self.blobs.len() >= self.cfg.max_blobs {
-            return Err(MailboxError::NodeQuota);
-        }
-        let reserved = reserved_bytes(c.size, count);
-        if self.used.saturating_add(reserved) > self.cfg.node_quota {
-            return Err(MailboxError::NodeQuota);
-        }
-        fs::create_dir_all(self.dir.join(HEXLOWER.encode(&id))).map_err(|_| MailboxError::Io)?;
-        self.used = self.used.saturating_add(reserved);
-        self.blobs.insert(
-            id,
-            BlobMeta {
-                hashes,
-                size: c.size,
-                expires_hour: c.expires_hour,
-                reserved,
-            },
-        );
-        Ok(())
+        self.register(c)?;
+        let folder = self.dir.join(HEXLOWER.encode(&id));
+        fs::create_dir_all(&folder).map_err(|_| MailboxError::Io)?;
+        write_atomic(&folder.join(INDEX), &encode_canonical(c))
     }
 
     /// Starts writing a local blob (a file this device shares).
@@ -197,6 +236,8 @@ impl BlobHolder {
         }
         self.create_local(&create, now)?;
         let target = self.dir.join(HEXLOWER.encode(&id));
+        // The index moves along with the chunks.
+        fs::rename(target.join(INDEX), staged.dir.join(INDEX)).map_err(|_| MailboxError::Io)?;
         let _ = fs::remove_dir(&target);
         fs::rename(&staged.dir, &target).map_err(|_| MailboxError::Io)?;
         drop(staged);

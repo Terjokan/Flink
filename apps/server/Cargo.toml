@@ -1,0 +1,32 @@
+[package]
+name = "flink-server"
+description = "Flink server without a window: installs as a service and keeps itself up to date"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "flink-server"
+path = "src/main.rs"
+
+[dependencies]
+flink-types = { workspace = true }
+flink-net = { workspace = true }
+flink-node = { workspace = true }
+flink-mailbox = { workspace = true }
+flink-core = { workspace = true }
+flink-update = { workspace = true }
+data-encoding = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+flink-crypto = { workspace = true }

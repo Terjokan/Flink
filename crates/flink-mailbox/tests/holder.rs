@@ -3,7 +3,8 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use flink_mailbox::{
-    HolderConfig, MailboxError, MailboxHolder, MailboxOwner, create_envelope_frame, storage_proof,
+    BlobHolder, BlobHolderConfig, HolderConfig, MailboxError, MailboxHolder, MailboxOwner,
+    create_envelope_frame, storage_proof,
 };
 use flink_types::{pb, round_up_to_hour};
 
@@ -17,7 +18,7 @@ fn setup(node_quota: u64) -> (MailboxHolder, MailboxOwner, [u8; 32]) {
     cfg.contact_per_hour = 3;
     let mut h = MailboxHolder::new(cfg);
     let owner = MailboxOwner::create().unwrap();
-    h.create(&owner.create_request(0, 6, false)).unwrap();
+    h.create(&owner.create_request(0, 6, false), 0).unwrap();
     let (token, hash) = MailboxOwner::create_send_token().unwrap();
     let add = owner
         .auth_request(
@@ -280,11 +281,11 @@ fn mailbox_creation_rules() {
         &c.pow_nonce,
         12,
     ) {
-        assert_eq!(h.create(&c), Err(MailboxError::ProofOfWork));
+        assert_eq!(h.create(&c, 0), Err(MailboxError::ProofOfWork));
     }
     c.pow_nonce = good_nonce;
-    h.create(&c).unwrap();
-    assert_eq!(h.create(&c), Err(MailboxError::Exists));
+    h.create(&c, 0).unwrap();
+    assert_eq!(h.create(&c, 0), Err(MailboxError::Exists));
 }
 
 #[test]
@@ -295,7 +296,7 @@ fn contact_requests_need_pow_and_are_rate_limited() {
     cfg.contact_per_hour = 2;
     let mut h = MailboxHolder::new(cfg);
     let owner = MailboxOwner::create().unwrap();
-    h.create(&owner.create_request(0, 4, true)).unwrap();
+    h.create(&owner.create_request(0, 4, true), 0).unwrap();
     let exp = round_up_to_hour(NOW) + 24;
     let no_pow = create_envelope_frame(&owner.id(), &[0; 32], vec![1; 100], exp, None).unwrap();
     assert_eq!(h.put(&no_pow, NOW), Err(MailboxError::ProofOfWork));
@@ -339,4 +340,73 @@ fn wire_entry_point_never_panics_on_garbage() {
         let decoded: pb::MailboxResponse = prost::Message::decode(resp.as_slice()).unwrap();
         assert_ne!(decoded.status, 0);
     }
+}
+
+/// Waiting envelopes, tokens and blobs are still there when the server starts again; what was
+/// deleted, expired or left behind damaged is not.
+#[test]
+fn a_restart_loses_nothing() {
+    let dir = std::env::temp_dir().join(format!("flink-holder-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cfg = || {
+        let mut c = HolderConfig::new(HOLDER.to_vec(), 1 << 30);
+        c.mailbox_pow_bits = 6;
+        c
+    };
+    let boxes = dir.join("mailboxes");
+    let owner = MailboxOwner::create().unwrap();
+    let auth = |action| owner.auth_request(HOLDER, action, NOW).unwrap();
+    let mut h = MailboxHolder::open(cfg(), &boxes, NOW).unwrap();
+    h.create(&owner.create_request(0, 6, false), NOW).unwrap();
+    let (token, hash) = MailboxOwner::create_send_token().unwrap();
+    let add = pb::mailbox_auth::Action::Tokens(pb::MailboxTokens {
+        add: vec![hash.to_vec()],
+        remove: vec![],
+    });
+    h.auth(&auth(add), NOW).unwrap();
+    let kept = frame(&owner, &token, 100, 24);
+    h.put(&kept, NOW).unwrap();
+    let gone = h.put(&frame(&owner, &token, 200, 24), NOW).unwrap();
+    h.put(&frame(&owner, &token, 300, 1), NOW).unwrap();
+    let delete = pb::mailbox_auth::Action::Delete(pb::MailboxDelete {
+        envelope_ids: vec![gone.to_vec()],
+    });
+    h.auth(&auth(delete), NOW).unwrap();
+    drop(h);
+    std::fs::create_dir_all(boxes.join("damaged")).unwrap();
+    std::fs::write(boxes.join("damaged/box"), b"nonsense").unwrap();
+
+    let later = NOW + 3 * 3600;
+    let mut h = MailboxHolder::open(cfg(), &boxes, later).unwrap();
+    let fetch = pb::mailbox_auth::Action::Fetch(pb::MailboxFetch { max_envelopes: 64 });
+    let req = owner.auth_request(HOLDER, fetch, later).unwrap();
+    assert_eq!(h.auth(&req, later).unwrap(), vec![kept.clone()]);
+    assert_eq!(h.used_bytes(), kept.len() as u64);
+    h.put(&frame(&owner, &token, 50, 24), later).unwrap();
+    drop(h);
+    // Nobody came for the mailbox for four months.
+    let h = MailboxHolder::open(cfg(), &boxes, NOW + 130 * 86_400).unwrap();
+    assert_eq!(h.used_bytes(), 0);
+    drop(h);
+
+    let blobs = dir.join("blobs");
+    let mut b = BlobHolder::open(&blobs, BlobHolderConfig::new(1 << 24)).unwrap();
+    let mut staged = b.begin_staging().unwrap();
+    staged.add(&[5; 1016]).unwrap();
+    let id = b
+        .commit_staged(staged, 1000, round_up_to_hour(NOW) + 24, NOW)
+        .unwrap();
+    let used = b.used_bytes();
+    drop(b);
+    std::fs::create_dir_all(blobs.join("leftover")).unwrap();
+    let mut b = BlobHolder::open(&blobs, BlobHolderConfig::new(1 << 24)).unwrap();
+    assert!(b.is_complete(&id));
+    assert_eq!(b.get(&id, 0).unwrap(), vec![5; 1016]);
+    assert_eq!(b.used_bytes(), used);
+    assert!(!blobs.join("leftover").exists());
+    b.expire(NOW + 2 * 86_400);
+    assert_eq!(b.used_bytes(), 0);
+    let b = BlobHolder::open(&blobs, BlobHolderConfig::new(1 << 24)).unwrap();
+    assert!(!b.is_complete(&id));
+    std::fs::remove_dir_all(&dir).unwrap();
 }

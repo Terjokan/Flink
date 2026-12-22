@@ -1,7 +1,7 @@
 //! UI commands answered from the local store alone (both shells).
 use flink_chat::{
-    ChatEvent, Messenger, UI_SETTINGS, decode_invite_link, encode_invite_link, invite_qr,
-    sanitize_display_name, sanitize_file_name,
+    ChatEvent, HISTORY_PAGE, Messenger, UI_SETTINGS, decode_invite_link, encode_invite_link,
+    invite_qr, sanitize_display_name, sanitize_file_name,
 };
 use flink_store::Store;
 use flink_types::pb;
@@ -9,8 +9,8 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::{
-    ContactView, FileView, GroupView, MessageView, Profile, QrView, UiError, UiEventView, hex,
-    req_id, req_str,
+    ChatSummaryView, ContactView, FileView, GroupMemberView, GroupView, MessageView, Profile,
+    QrView, UiError, UiEventView, hex, req_id, req_str,
 };
 
 fn to_value(v: &impl Serialize) -> Result<Value, UiError> {
@@ -26,8 +26,11 @@ fn contact_state(s: i32) -> &'static str {
     }
 }
 
-fn message_view(m: &pb::StoredMessage) -> MessageView {
+fn message_view(m: &pb::StoredMessage, waiting: bool) -> MessageView {
     MessageView {
+        waiting,
+        failed: m.failed,
+        hidden: !m.sealed.is_empty(),
         id: hex(&m.message_id),
         outgoing: m.outgoing,
         text: m.text.clone(),
@@ -79,6 +82,19 @@ pub async fn local_command<S: Store>(
             }
             .await
         }
+        "unblock_contact" => {
+            async {
+                Ok(m.unblock_contact(&req_id(req, "id")?)
+                    .await
+                    .map(|()| json!({}))?)
+            }
+            .await
+        }
+        // Old links stop working; the next one shown is new.
+        "reset_invite" => {
+            *invite = None;
+            async { Ok(m.revoke_invites().await.map(|()| json!({}))?) }.await
+        }
         "safety_code" => {
             async { Ok(json!({ "code": m.safety_code(&req_id(req, "id")?).await? })) }.await
         }
@@ -92,6 +108,10 @@ pub async fn local_command<S: Store>(
         }
         "groups" => groups(m).await,
         "history" => history(m, req).await,
+        "chat_list" => chat_list(m).await,
+        "mark_read" => {
+            async { Ok(m.mark_read(&req_id(req, "id")?).await.map(|()| json!({}))?) }.await
+        }
         "get_settings" => settings(m).await,
         "set_setting" => {
             async {
@@ -159,6 +179,14 @@ async fn groups<S: Store>(m: &Messenger<S>) -> Result<Value, UiError> {
             id: hex(&g.group_id),
             title: sanitize_display_name(&g.title),
             member: g.members.iter().any(|x| x.account_id == me),
+            members: g
+                .members
+                .iter()
+                .map(|x| GroupMemberView {
+                    id: hex(&x.account_id),
+                    admin: x.admin,
+                })
+                .collect(),
         })
         .collect();
     to_value(&out)
@@ -166,8 +194,45 @@ async fn groups<S: Store>(m: &Messenger<S>) -> Result<Value, UiError> {
 
 async fn history<S: Store>(m: &Messenger<S>, req: &Value) -> Result<Value, UiError> {
     let id = req_id(req, "id")?;
-    let views: Vec<MessageView> = m.history(&id).await?.iter().map(message_view).collect();
+    // Only as many messages as the screen shows are decrypted.
+    let limit = req
+        .get("limit")
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(HISTORY_PAGE);
+    let waiting = m.waiting_messages(&id).await?;
+    let views: Vec<MessageView> = m
+        .history_page(&id, limit)
+        .await?
+        .iter()
+        .map(|x| message_view(x, waiting.contains(&x.message_id)))
+        .collect();
     to_value(&views)
+}
+
+/// Newest message and unread count of every contact and group chat.
+async fn chat_list<S: Store>(m: &Messenger<S>) -> Result<Value, UiError> {
+    let mut ids: Vec<[u8; 32]> = Vec::new();
+    for c in m.contacts().await? {
+        ids.extend(c.account_key.as_ref().map(flink_crypto::account_id));
+    }
+    for g in m.group_states().await? {
+        ids.extend(<[u8; 32]>::try_from(g.group_id.as_slice()).ok());
+    }
+    let previews = m.ui_setting("previews").await? == "1";
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        let (mut last, unread) = m.chat_summary(&id).await?;
+        if previews {
+            last = last.map(|x| m.open_stored(x)).transpose()?;
+        }
+        out.push(ChatSummaryView {
+            id: hex(&id),
+            last: last.as_ref().map(|x| message_view(x, false)),
+            unread,
+        });
+    }
+    to_value(&out)
 }
 
 async fn settings<S: Store>(m: &Messenger<S>) -> Result<Value, UiError> {

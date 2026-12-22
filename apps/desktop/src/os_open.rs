@@ -1,7 +1,23 @@
-//! Opens a checked web address in the system browser, or a saved download with its default
-//! app. The target is passed as one argument, never through a shell.
-use std::path::Path;
+//! What the core asks of the system around it: open a link or a saved file, install an update.
+//! On a computer this is done here; the phone app brings its own.
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+pub trait Device: Send {
+    /// The one file this app consists of, if there is one.
+    fn installed(&self) -> Option<PathBuf>;
+    /// Opens a checked web address in the system browser.
+    fn open_url(&self, url: &str) -> bool;
+    /// Opens a saved download with its default app.
+    fn open_file(&self, path: &Path) -> bool;
+    /// Hands a checked update to the system. `None`: the app replaces its file itself.
+    fn install(&self, _update: &Path) -> Option<bool> {
+        None
+    }
+}
+
+/// The target is passed as one argument, never through a shell.
+pub struct Computer;
 
 fn opener() -> Command {
     if cfg!(target_os = "macos") {
@@ -13,16 +29,29 @@ fn opener() -> Command {
     }
 }
 
-/// Only http and https URLs without spaces or control characters.
-pub fn open_url(url: &str) -> bool {
-    let lower = url.to_ascii_lowercase();
-    let web = lower.starts_with("https://") || lower.starts_with("http://");
-    if !web || url.len() > 4096 || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return false;
+impl Device for Computer {
+    fn installed(&self) -> Option<PathBuf> {
+        let program = if cfg!(target_os = "windows") && !cfg!(debug_assertions) {
+            std::env::current_exe().ok()
+        } else {
+            // Set by the AppImage runtime.
+            std::env::var_os("APPIMAGE").map(PathBuf::from)
+        };
+        program.filter(|p| p.is_file())
     }
-    opener().arg(url).spawn().is_ok()
+
+    fn open_url(&self, url: &str) -> bool {
+        opener().arg(url).spawn().is_ok()
+    }
+
+    fn open_file(&self, path: &Path) -> bool {
+        opener().arg(path).spawn().is_ok()
+    }
 }
 
-pub fn open_file(path: &Path) -> bool {
-    path.is_file() && opener().arg(path).spawn().is_ok()
+/// Only http and https URLs without spaces or control characters.
+pub fn is_web_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    let web = lower.starts_with("https://") || lower.starts_with("http://");
+    web && url.len() <= 4096 && !url.chars().any(|c| c.is_whitespace() || c.is_control())
 }

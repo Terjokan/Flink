@@ -14,6 +14,7 @@ pub(crate) mod availability_table;
 mod blob_holder;
 mod holder_selection;
 mod mailbox_error;
+mod mailbox_files;
 mod mailbox_holder;
 mod mailbox_owner;
 mod mailbox_rules;

@@ -16,6 +16,7 @@ pub enum Table {
     Blobs = 13,
     Manifests = 14,
     Registry = 15,
+    Outbox = 16,
 }
 
 impl Table {

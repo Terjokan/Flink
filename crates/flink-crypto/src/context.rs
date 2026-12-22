@@ -22,6 +22,8 @@ pub enum Context {
     Handshake,
     Manifest,
     MasterRotation,
+    MasterKeyRenewal,
+    MasterKeyProof,
     StorageKey,
     StorageRecord,
     FileChunk,
@@ -54,11 +56,13 @@ pub enum Context {
     GroupStateRef,
     ContactRequestPow,
     ContactRequestDigest,
+    HistoryKey,
+    UpdateFileKey,
 }
 
 impl Context {
     /// Every context, for the uniqueness test.
-    pub const ALL: [Context; 52] = [
+    pub const ALL: [Context; 56] = [
         Self::AccountEd25519Seed,
         Self::AccountMlDsaSeed,
         Self::DeviceEd25519Seed,
@@ -79,6 +83,8 @@ impl Context {
         Self::Handshake,
         Self::Manifest,
         Self::MasterRotation,
+        Self::MasterKeyRenewal,
+        Self::MasterKeyProof,
         Self::StorageKey,
         Self::StorageRecord,
         Self::FileChunk,
@@ -111,10 +117,14 @@ impl Context {
         Self::GroupStateRef,
         Self::ContactRequestPow,
         Self::ContactRequestDigest,
+        Self::HistoryKey,
+        Self::UpdateFileKey,
     ];
 
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::HistoryKey => "flink/v1/history-key",
+            Self::UpdateFileKey => "flink/v1/update-file-key",
             Self::AccountEd25519Seed => "flink/v1/account-ed25519-seed",
             Self::AccountMlDsaSeed => "flink/v1/account-ml-dsa-65-seed",
             Self::DeviceEd25519Seed => "flink/v1/device-ed25519-seed",
@@ -135,6 +145,8 @@ impl Context {
             Self::Handshake => "flink/v1/handshake",
             Self::Manifest => "flink/v1/manifest",
             Self::MasterRotation => "flink/v1/master-rotation",
+            Self::MasterKeyRenewal => "flink/v1/master-key-renewal",
+            Self::MasterKeyProof => "flink/v1/master-key-proof",
             Self::StorageKey => "flink/v1/storage-key",
             Self::StorageRecord => "flink/v1/storage-record",
             Self::FileChunk => "flink/v1/file-chunk",

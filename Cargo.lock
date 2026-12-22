@@ -126,6 +126,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "android-native-keyring-store"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8e7549eeb03c580838eb31a569a6784b55e81411c04e33de4e2756369c04f8f9"
+dependencies = [
+ "base64 0.22.1",
+ "jni 0.21.1",
+ "keyring-core",
+ "log",
+ "ndk-context",
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "android_system_properties"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1744,6 +1762,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "flink-android"
+version = "0.1.0"
+dependencies = [
+ "flink-desktop",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tracing",
+ "zeroizing-alloc",
+]
+
+[[package]]
 name = "flink-ceremony"
 version = "0.1.0"
 dependencies = [
@@ -1753,7 +1783,6 @@ dependencies = [
  "flink-update",
  "serde",
  "serde_json",
- "zeroize",
 ]
 
 [[package]]
@@ -1842,12 +1871,14 @@ dependencies = [
  "flink-types",
  "flink-ui-bridge",
  "flink-update",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tokio",
  "tracing",
+ "zeroizing-alloc",
 ]
 
 [[package]]
@@ -1887,8 +1918,6 @@ dependencies = [
  "flink-mailbox",
  "flink-net",
  "flink-registry",
- "flink-types",
- "flink-update",
  "tokio",
  "tracing",
 ]
@@ -1909,6 +1938,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "flink-server"
+version = "0.1.0"
+dependencies = [
+ "data-encoding",
+ "flink-core",
+ "flink-crypto",
+ "flink-mailbox",
+ "flink-net",
+ "flink-node",
+ "flink-types",
+ "flink-update",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "flink-sim"
 version = "0.1.0"
 dependencies = [
@@ -1920,11 +1965,13 @@ dependencies = [
 name = "flink-store"
 version = "0.1.0"
 dependencies = [
+ "android-native-keyring-store",
  "blake3",
  "data-encoding",
  "flink-crypto",
  "futures-executor",
  "keyring",
+ "keyring-core",
  "rusqlite",
  "thiserror 2.0.21",
  "tracing",
@@ -1968,6 +2015,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]
@@ -8193,6 +8241,12 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
+
+[[package]]
+name = "zeroizing-alloc"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1b5564c80013ee0edbfc4e4d7d66d1a5a44b8adaffbf0103069f51ce0efc5031"
 
 [[package]]
 name = "zerotrie"

@@ -1,17 +1,94 @@
 # Flink
 
 Flink is an end-to-end encrypted peer-to-peer messenger with hybrid post-quantum encryption,
-for desktop (Tauri) and the browser (WebAssembly). There are no central servers: messages go
+for the desktop (its own window, no browser inside), Android and the browser (WebAssembly). There are no central servers: messages go
 directly between devices or through encrypted mailboxes held by other nodes.
 
 **Status: not release-ready.** See [docs/FINAL_REPORT.md](docs/FINAL_REPORT.md) for what
-works, what does not, and what was never tested. In short: the desktop app can create an
-account, add contacts by invite link, chat 1:1 and in groups, send files and make 1:1 calls
-(where the webview supports WebRTC). The browser app has no networking yet. No production
-release keys exist, so no update can be accepted.
+works, what does not, and what was never tested. In short: the desktop and Android apps can
+create an account, add contacts by invite link, chat 1:1 and in groups and send files. The
+desktop app cannot make calls yet. The browser app has no networking yet. No production
+release keys exist, so no update can be accepted until nine people have created them
+([KEY_HOLDER_GUIDE](docs/KEY_HOLDER_GUIDE.md)).
+
+## Start
+
+```bash
+./start.sh
+```
+
+This checks what is missing (and offers to install it), builds Flink and opens it. Then:
+
+1. Type a name.
+2. The first of you picks **I am the first one here**: Flink hosts a small server on that
+   computer while the app is open.
+3. Copy the invite link and send it. Your friend picks **A friend invited me** and pastes it.
+   The link brings the server address along, so there is nothing else to set up.
+
+This works at once in the same home network. For friends elsewhere, forward one TCP port in
+your router and enter your public address under Settings > Connection, or run a server on a
+machine that is always on:
+
+```bash
+./start.sh server --public-host chat.example.org
+```
+
+| Command | What it does |
+|---|---|
+| `./start.sh install` | builds the fast version and adds Flink to the application menu (Linux) |
+| `./start.sh uninstall` | removes it from the menu, keeps your account |
+| `./start.sh demo` | shows the interface with made-up data in a browser |
+| `./start.sh check` | only checks the tools |
+
+### A server that is always on
+
+Copy `Flink-server-<version>-linux-x86_64` and `install_server.sh` (both made by
+`scripts/build_portable.sh server`) into one folder on a Linux machine and run:
+
+```bash
+sudo bash install_server.sh --host chat.example.org
+```
+
+Open TCP port 4001 there, then paste the printed address in Flink under Settings > Connection.
+The server keeps waiting messages on disk and cannot read them. It updates itself with the same
+five signatures as the apps; `--no-auto-update` turns that off. Run the script with `--help` for
+all options, including how to remove the server.
+
+### Privacy settings
+
+- **App lock**: a password at the start, locking by hand or after some minutes, and an
+  **emergency code** that deletes the account from this computer and opens an empty one instead.
+- **Privacy**: switch off friend requests, make old invite links useless, unblock people, show or
+  hide messages in the chat list. Only the chat you open is decrypted.
+
+### Updates
+
+Five of nine key holders have to sign an update. They do that in the app under Settings > Updates.
+Devices and servers pass the file on to each other, and every app checks the signatures and
+the file itself before it offers to install it. On Android the system asks once for permission.
+
+Key holders should renew their keys now and then, on the same page. The old key confirms the new
+one, five holders sign the change, and after that the old keys are worthless
+([KEY_HOLDER_GUIDE](docs/KEY_HOLDER_GUIDE.md)).
+
+### Files to give to friends
+
+`scripts/build_portable.sh linux`, `windows`, `android` and `server` (all on Linux) put one file
+each into `dist/`. Nothing has to be installed to run them:
+
+- `Flink-<version>-linux-x86_64.AppImage`: make it executable and open it. For desktops from about
+  2022 on (glibc 2.35).
+- `Flink-<version>-windows-x86_64.exe`: Windows 10 or 11. It is not signed, so Windows shows a
+  warning at the first start. It was never tested on real Windows.
+- `Flink-<version>-android-aarch64.apk`: Android 9 or later. The signing key is made at the first
+  build in `~/.config/flink/`. **Back it up**: without it phones refuse every later update.
 
 ## Honest limits
 
+- While Flink is unlocked, its keys and the open chat are in memory. The app makes reading them
+  harder, but malware or an administrator can do it. Locking is what protects.
+- The emergency code cannot delete copies of the disk made earlier, files in Downloads, or
+  messages on your friends' devices.
 - The browser version trusts the site that serves it on first load.
 - Relays can see mailbox-level metadata: when a mailbox is contacted, and envelope size
   buckets (256 B, 1 KiB, 4 KiB, 16 KiB, 64 KiB).
@@ -23,7 +100,11 @@ release keys exist, so no update can be accepted.
 | Path | What |
 |---|---|
 | `crates/` | Rust libraries: wire types, crypto wrappers, store, network, mailboxes, registry, chat, updates, core, UI bridge, node daemon |
-| `apps/desktop` | Tauri shell |
+| `apps/native` | the desktop app (gpui) |
+| `apps/desktop` | what all apps share, and a Tauri window for development |
+| `apps/android` | the Android app |
+| `apps/server` | the server without a window |
+| `assets/` | drawings of the icon, built-in font |
 | `apps/web` | WASM core for the browser Worker, PWA files |
 | `ui/` | HTML, CSS, TypeScript (German and English) |
 | `tools/ceremony` | offline release-signing tool |
@@ -55,10 +136,6 @@ Tools: `bash scripts/install_tools.sh` (pinned versions); system packages as in
 
 ```bash
 bash scripts/verify.sh
-```
-
-```bash
-bash scripts/build_ui.sh && cargo run -p flink-desktop
 ```
 
 Reproducible release binaries: [docs/REPRODUCIBLE_BUILD.md](docs/REPRODUCIBLE_BUILD.md).

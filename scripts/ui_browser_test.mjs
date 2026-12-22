@@ -70,21 +70,21 @@ async function onboard(page, name) {
   await page.getByLabel("Your name").fill(name);
   await page.getByLabel("Passphrase", { exact: true }).fill(PASS);
   await page.getByLabel("Repeat the passphrase").fill(PASS);
-  await page.getByRole("button", { name: "Continue" }).click();
-  await page.getByRole("heading", { name: "Your QR code" }).waitFor({ timeout: 60000 });
+  await page.getByRole("button", { name: "Create account" }).click();
+  await page.getByRole("heading", { name: "Invite a friend" }).waitFor({ timeout: 60000 });
 }
 
 async function run() {
   const server = await serve();
   const base = `http://127.0.0.1:${server.address().port}/`;
-  const browser = await chromium.launch({ args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] });
+  const browser = await chromium.launch({ ...(process.env.FLINK_CHROMIUM ? { executablePath: process.env.FLINK_CHROMIUM } : {}), args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] });
   const results = { alerts: [], offsite: [], callErrors: [] };
   const checks = [];
   const check = (name, fn) => checks.push([name, fn]);
   try {
     const a = await newPage(browser, base, results);
     check("first screen asks for a name", async () => {
-      await a.page.getByRole("heading", { name: "Choose a name" }).waitFor();
+      await a.page.getByRole("heading", { name: "What should friends call you?" }).waitFor();
     });
     check("Trusted Types block HTML sinks", async () => {
       const r = await a.page.evaluate(() => {
@@ -103,34 +103,33 @@ async function run() {
       const csp = res.headers()["content-security-policy"];
       for (const d of ["default-src 'none'", "script-src 'self' 'wasm-unsafe-eval'", "frame-ancestors 'none'", "require-trusted-types-for 'script'"]) assert.ok(csp.includes(d), d);
     });
-    check("onboarding: name, QR code, start chatting", async () => {
+    check("onboarding: name, invite with QR code, friends", async () => {
       await onboard(a.page, HOSTILE);
-      const canvas = a.page.locator(".qr canvas");
-      assert.equal(await canvas.count(), 1);
+      await a.page.getByText("Show as QR code").click();
+      await a.page.locator(".qr canvas").waitFor();
       const link = await a.page.getByLabel("Your invite link", { exact: true }).inputValue();
       assert.match(link, /^flink:invite\/[A-Z2-7]+$/);
       results.linkA = link;
-      await a.page.getByRole("button", { name: "Continue" }).click();
-      await a.page.getByRole("heading", { name: "Start chatting" }).waitFor();
-      await a.page.getByRole("button", { name: "Later" }).click();
-      await a.page.getByRole("heading", { name: "Chats" }).waitFor();
+      await a.page.getByRole("button", { name: "Open Flink" }).click();
+      await a.page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
     });
-    check("network actions give a human error", async () => {
-      await a.page.getByRole("button", { name: "Add a contact" }).click();
-      await a.page.getByLabel("Invite link").fill(results.linkA);
-      await a.page.getByRole("button", { name: "Send contact request" }).click();
-      await a.page.getByRole("status").filter({ hasText: "needs the network" }).waitFor();
-      await a.page.getByRole("button", { name: "Back" }).click();
+    check("the own invite is recognised", async () => {
+      await a.page.locator(".tools").getByRole("button", { name: "I have an invite link" }).click();
+      await a.page.getByLabel("Invite link", { exact: true }).fill(results.linkA);
+      await a.page.locator(".preview").filter({ hasText: "your own invite" }).waitFor();
+      assert.ok(await a.page.getByRole("button", { name: "Send friend request" }).isDisabled());
+      await a.page.keyboard.press("Escape");
+      await a.page.locator("dialog").waitFor({ state: "detached" });
     });
     check("reload asks for the passphrase; a wrong one is refused", async () => {
       await a.page.reload();
-      await a.page.getByRole("heading", { name: "Unlock Flink" }).waitFor();
+      await a.page.getByRole("heading", { name: "Welcome back" }).waitFor();
       await a.page.getByLabel("Passphrase").fill("wrong passphrase!");
       await a.page.getByRole("button", { name: "Unlock" }).click();
-      await a.page.getByRole("status").filter({ hasText: "passphrase is not right" }).waitFor({ timeout: 60000 });
+      await a.page.getByRole("status").filter({ hasText: "not right" }).waitFor({ timeout: 60000 });
       await a.page.getByLabel("Passphrase").fill(PASS);
       await a.page.keyboard.press("Enter");
-      await a.page.getByRole("heading", { name: "Chats" }).waitFor({ timeout: 60000 });
+      await a.page.getByRole("heading", { name: "Friends", exact: true }).waitFor({ timeout: 60000 });
     });
     check("IndexedDB holds no readable account data", async () => {
       const text = await a.page.evaluate(async () => {
@@ -144,25 +143,28 @@ async function run() {
     const b = await newPage(browser, base, results);
     check("invite preview shows a hostile name as plain text", async () => {
       await onboard(b.page, "Bob");
-      await b.page.getByRole("button", { name: "Continue" }).click();
-      await b.page.getByRole("button", { name: "Add a contact" }).click();
-      await b.page.getByLabel("Invite link").fill(results.linkA);
+      await b.page.getByRole("button", { name: "Open Flink" }).click();
+      await b.page.locator(".tools").getByRole("button", { name: "I have an invite link" }).click();
+      await b.page.getByLabel("Invite link", { exact: true }).fill(results.linkA);
       const preview = b.page.locator(".preview");
       await preview.filter({ hasText: "onerror" }).waitFor();
       const shown = await preview.textContent();
       assert.ok(shown.includes("<img src=x onerror=alert(1)>"), shown);
       assert.ok(!shown.includes("\u202E"), "bidi control shown");
-      assert.equal(await b.page.locator("main img").count(), 0);
-      assert.ok(await b.page.getByRole("button", { name: "Send contact request" }).isEnabled());
-      await b.page.getByLabel("Invite link").fill("flink:invite/NOTVALID");
+      assert.equal(await b.page.locator("img").count(), 0);
+      assert.ok(await b.page.getByRole("button", { name: "Send friend request" }).isEnabled());
+      await b.page.getByRole("button", { name: "Send friend request" }).click();
+      await b.page.getByRole("status").filter({ hasText: "needs the network" }).waitFor();
+      await b.page.getByLabel("Invite link", { exact: true }).fill("flink:invite/NOTVALID");
       await preview.filter({ hasText: "not a valid" }).waitFor();
-      assert.ok(await b.page.getByRole("button", { name: "Send contact request" }).isDisabled());
+      assert.ok(await b.page.getByRole("button", { name: "Send friend request" }).isDisabled());
     });
     check("German, big text and settings survive a reload", async () => {
-      await b.page.getByRole("button", { name: "Back" }).click();
+      await b.page.keyboard.press("Escape");
       await b.page.getByRole("button", { name: "Settings" }).click();
+      await b.page.getByRole("button", { name: "Appearance" }).click();
       await b.page.getByLabel("Language").selectOption("de");
-      await b.page.getByRole("heading", { name: "Einstellungen" }).waitFor().catch(async (e) => {
+      await b.page.getByRole("heading", { name: "Aussehen" }).waitFor().catch(async (e) => {
         throw new Error(`${e.message.split("\n")[0]} | live: ${await b.page.locator("#live").textContent()} | h1: ${await b.page.locator("h1").allTextContents()}`);
       });
       await b.page.getByLabel("Große Schrift").check();
@@ -171,14 +173,15 @@ async function run() {
       await b.page.reload();
       await b.page.getByLabel("Passphrase").fill(PASS);
       await b.page.keyboard.press("Enter");
-      await b.page.getByRole("heading", { name: "Chats" }).waitFor({ timeout: 60000 });
+      await b.page.getByRole("heading", { name: "Freunde", exact: true }).waitFor({ timeout: 60000 });
       await b.page.getByRole("button", { name: "Einstellungen" }).waitFor();
       assert.ok(await b.page.evaluate(() => document.documentElement.classList.contains("big-text")));
     });
-    check("advanced settings are hidden until opened", async () => {
+    check("settings are split into sections", async () => {
       await b.page.getByRole("button", { name: "Einstellungen" }).click();
       assert.equal(await b.page.getByLabel("Meine IP-Adresse bei Anrufen verbergen").isVisible(), false);
-      await b.page.getByText("Erweiterte Einstellungen").click();
+      await b.page.getByRole("button", { name: "Privatsphäre" }).click();
+      await b.page.getByLabel("Meine IP-Adresse bei Anrufen verbergen").waitFor();
       assert.equal(await b.page.getByLabel("Meine IP-Adresse bei Anrufen verbergen").isVisible(), true);
     });
     check("keyboard only: Tab reaches every control, all have names", async () => {
@@ -189,7 +192,7 @@ async function run() {
         }).length,
       );
       assert.equal(unnamed, 0);
-      await b.page.getByRole("button", { name: "Zurück" }).focus();
+      await b.page.getByRole("button", { name: "Mein Konto" }).focus();
       const seen = new Set();
       for (let i = 0; i < 12; i++) {
         await b.page.keyboard.press("Tab");

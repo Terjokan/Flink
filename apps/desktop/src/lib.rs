@@ -4,8 +4,24 @@
 
 mod desktop_calls;
 pub mod desktop_commands;
+mod desktop_keys;
+mod desktop_network;
+mod desktop_release;
 pub mod desktop_session;
 mod desktop_update;
 mod os_open;
 
 pub use desktop_session::{Desktop, Host, Job};
+pub use desktop_update::UpdateConfig;
+pub use os_open::{Computer, Device};
+
+/// No crash dumps, and other programs of the same user cannot read this process's memory.
+pub fn protect_memory() {
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::process::{DumpableBehavior, set_dumpable_behavior};
+        if set_dumpable_behavior(DumpableBehavior::NotDumpable).is_err() {
+            tracing::warn!(event = "desktop.memory_not_protected");
+        }
+    }
+}

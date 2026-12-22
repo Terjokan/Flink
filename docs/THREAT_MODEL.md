@@ -53,7 +53,7 @@ a recipient who copies or screenshots content, and physical attacks on running d
   and 20 % malicious holders.
 - DHT node ids need a proof of work; routing entries per IP range are limited.
 - Limit: holder weighting, the outbox with retries and storage challenges exist in the
-  simulator but not yet in the client (OQ-013). Claim rate limits key on peer id, not IP range
+  simulator; of these the client has only the outbox (D-068, OQ-013). Claim rate limits key on peer id, not IP range
   (OQ-018).
 
 ### Against the registry (3)
@@ -67,7 +67,9 @@ a recipient who copies or screenshots content, and physical attacks on running d
 ### Against contacts and strangers (4)
 - All input is untrusted: protobuf with size, depth and count limits; no unwrap, indexing or
   panic on input paths (lints); every parser has a fuzz target (12 targets).
-- Strangers reach only the proof-of-work-gated contact request mailbox; the user must accept.
+- Strangers reach only the proof-of-work-gated contact request mailbox, need a token from one of
+  our invite links, and the user must accept. Requests can be switched off, old links made
+  useless, and people blocked and unblocked (D-071).
 - UI: peer strings go into text nodes only; CSP without inline script and with Trusted Types;
   links open only after a confirmation that shows the decoded and raw address, http(s) only.
 - Files are saved with sanitised names, never overwritten, never opened automatically;
@@ -86,10 +88,13 @@ a recipient who copies or screenshots content, and physical attacks on running d
   and recorded in docs/DEPENDENCIES.md.
 - Releases need 5 of 9 distinct master-key signatures; master keys sign only manifests and
   rotations (tested). Rollback and expired manifests are refused; a tampered artifact fails the
-  SHA-256 and BLAKE3 check. Release builds refuse the test master set.
+  SHA-256 and BLAKE3 check, after the download and again right before it is installed (D-070).
+  Whoever passes an update on (server, contact, stranger) can delay it but not change it. Release builds refuse the test master set.
+- Keys can be replaced (D-074). Afterwards five stolen old keys can sign nothing new for devices that
+  know the change; a device that was off since then can still be fooled until it sees the change.
+- An Android update also needs the APK signing key, which one person holds.
 - Limits: no production master set exists yet, so no build accepts a manifest (D-055,
-  OQ-038). Artifact download and install, HTTPS mirrors and the PWA service worker are not
-  implemented (OQ-036). Most of the about 700 crates in the desktop tree (Tauri) are exempted
+  OQ-038). HTTPS mirrors and the PWA service worker are not implemented (OQ-036). Most of the about 700 crates in the desktop tree (Tauri) are exempted
   in cargo vet, not audited (OQ-030). Reproducible builds were compared on the host, not in the
   pinned container (docs/REPRODUCIBLE_BUILD.md).
 - The browser version trusts the site that serves it on first load.
@@ -98,7 +103,22 @@ a recipient who copies or screenshots content, and physical attacks on running d
 - Desktop: the database key is in the OS keychain, optionally also behind an Argon2id
   passphrase (64 MiB, 3 passes); without a keychain, a passphrase alone (D-050).
   Browser: the snapshot is sealed with a passphrase-derived key.
-- Limit: with keychain-only protection, anyone who can log in as the user can open the app.
+- Limit: without a password, anyone who can log in as the user can open the app.
+- App lock (D-066): locking closes the database and removes the keys. The app can lock itself.
+- Emergency code (D-066): typed instead of the password, it destroys the key and the data and opens
+  an empty account with the same name. Neither the screen, the settings, the key file nor the time
+  taken shows whether a code exists or which one was typed.
+  Limits: it cannot undo copies of the disk made earlier (with such a copy and the code one can find
+  out what the code is), file dates and a fresh account id show that the account is young (OQ-057),
+  files saved in Downloads stay, SSDs may keep old blocks (useless without the key), and friends
+  still have their side of the chat.
+
+### Reading the memory of the running app
+- Messages are sealed a second time in the store; only the open chat is decrypted (D-067). Freed
+  memory is overwritten. On Linux other programs of the same user cannot dump the process.
+- This raises the effort, it is not a wall: while the app is unlocked its keys are in memory, the web
+  view holds the open chat as text, and an administrator, or on Windows any program of the
+  same user, can read it (OQ-055). Locking is the protection that holds.
 
 ## Metadata
 
@@ -107,6 +127,10 @@ Visible to the network and not hidden by Flink v1:
   (256 B, 1 KiB, 4 KiB, 16 KiB, 64 KiB). Timestamps they see are rounded to the hour.
 - Peers on direct connections see each other's IP address; "hide my IP" for calls needs TURN,
   which is not available yet (OQ-035), so it refuses to start a call.
+- Invite links can name servers (D-060). Accepting such an invite tells those servers the IP
+  address; the invite screen lists them first. Whoever gets an invite learns the addresses in it,
+  which can include the inviter's own address when they host.
+- Hosting from the app opens a TCP port on the computer (D-061); it is off by default.
 - The DHT reveals that a node looks up a mailbox id or a manifest.
 - Sealed sender v1 in libsignal is classical: a future quantum attacker who recorded traffic
   could learn who sent to whom, not the content (OQ-006).

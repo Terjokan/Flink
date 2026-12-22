@@ -5,6 +5,7 @@ package flink.v1;
 import "identity.proto";
 import "chat.proto";
 import "release.proto";
+import "mailbox.proto";
 
 message DeviceRecord {
   // SignedObject(DeviceCertificate), verified when stored.
@@ -81,6 +82,35 @@ message StoredMessage {
   FileManifest file = 8;
   // Author account in a group chat (empty in 1:1 chats).
   bytes sender_account = 9;
+  // Text and file of this message as a sealed StoredMessage (D-067). The rest stays readable
+  // for the chat list, so counting unread messages opens none of them.
+  bytes sealed = 10;
+  // Gave up delivering it.
+  bool failed = 11;
+}
+
+// An envelope no server took yet; sent again until it expires.
+message OutboxRecord {
+  bytes mailbox_id = 1;
+  bytes frame = 2;
+  string peer_id = 3;
+  bool contact_request = 4;
+  // The message it carries, for the mark in the chat (empty for anything else).
+  bytes chat_id = 5;
+  bytes message_id = 6;
+  uint64 expires_at = 7;
+}
+
+message HeldToken {
+  bytes hash = 1;
+  uint64 valid_until = 2;
+}
+
+// What a server keeps on disk about one mailbox (envelopes are separate files).
+message HeldMailbox {
+  MailboxCreate create = 1;
+  repeated HeldToken tokens = 2;
+  uint64 last_seen = 3;
 }
 
 // Existing device -> new device over the link channel (sealed with the link key).
@@ -102,4 +132,8 @@ message UpdateStateRecord {
   uint64 newest_created_at = 3;
   // The accepted manifest itself (canonical MasterSigned bytes), for bootstrap and relays.
   bytes newest_signed = 4;
+  // Accepted key changes (canonical MasterSigned bytes), oldest first, to pass them on.
+  repeated bytes rotations = 5;
+  // SHA-256 of the manifest body the last key change left valid.
+  bytes carried_manifest = 6;
 }

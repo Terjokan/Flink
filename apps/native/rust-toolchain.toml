@@ -1,0 +1,3 @@
+# gpui needs a newer compiler than the rest of the project.
+[toolchain]
+channel = "1.100.0"

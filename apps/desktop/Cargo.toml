@@ -16,16 +16,24 @@ path = "src/lib.rs"
 [[bin]]
 name = "flink"
 path = "src/main.rs"
+required-features = ["webview"]
+
+# The window with a webview. Without it this is the core and its commands only, for the native
+# window (apps/native) and the Android app.
+[features]
+default = ["webview"]
+webview = ["dep:tauri", "dep:tauri-build"]
 
 [build-dependencies]
-tauri-build = { version = "=2.8.1", default-features = false }
+tauri-build = { version = "=2.8.1", default-features = false, features = [], optional = true }
 
 [dependencies]
-tauri = { version = "=2.13.1", default-features = false, features = ["wry", "compression"] }
+tauri = { version = "=2.13.1", default-features = false, features = ["wry", "compression"], optional = true }
 flink-types = { workspace = true }
 flink-crypto = { workspace = true }
 flink-store = { workspace = true }
 flink-net = { workspace = true }
+flink-node = { workspace = true }
 flink-mailbox = { workspace = true }
 flink-chat = { workspace = true }
 flink-core = { workspace = true }
@@ -36,7 +44,10 @@ serde_json = { workspace = true }
 data-encoding = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
+zeroizing-alloc = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { workspace = true }
 
 [dev-dependencies]
-flink-node = { workspace = true }
 serde_json = { workspace = true }

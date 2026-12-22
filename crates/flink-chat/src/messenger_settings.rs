@@ -5,12 +5,21 @@ use flink_store::{Store, Table};
 use crate::{ChatError, Messenger};
 
 /// Keys the UI may read and write, with their default values.
-pub const UI_SETTINGS: [(&str, &str); 5] = [
+pub const UI_SETTINGS: [(&str, &str); 10] = [
     ("lang", ""),
     ("big_text", "0"),
+    ("theme", "dark"),
     ("photo_notice_seen", "0"),
     ("hide_my_ip", "0"),
     ("retention_days", "0"),
+    // New people may ask to be friends (with an invite link of ours).
+    ("requests", "1"),
+    // Message texts in the chat list. Off: only the open chat is decrypted.
+    ("previews", "0"),
+    // Minutes without input until the app locks itself (0: never).
+    ("auto_lock", "0"),
+    // Fetch signed updates and offer to install them.
+    ("auto_update", "1"),
 ];
 const MAX_SETTING_LEN: usize = 16;
 

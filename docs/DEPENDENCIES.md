@@ -54,6 +54,25 @@ crate owners with the project's maintainers. Versions are pinned exactly in `Car
 | async-trait | =0.1.92 | MIT OR Apache-2.0 | https://github.com/dtolnay/async-trait | dtolnay | 2026-08-08 | 2026-12-17 | libsignal store traits (async-trait) for Flink's own stores |
 | rusqlite | =0.44.0 | MIT | https://github.com/rusqlite/rusqlite | thomcc, gwenn | 2026-12-10 | 2026-12-17 | SQLCipher store (approved), feature bundled-sqlcipher-vendored-openssl (D-022) |
 | keyring | =4.2.0 | MIT OR Apache-2.0 | https://github.com/open-source-cooperative/keyring-rs | hwchen, brotskydotcom | 2026-08-29 | 2026-12-17 | OS keychain (approved); see OQ-010 |
+| zeroizing-alloc | =0.1.1 | MIT OR Apache-2.0 | https://github.com/1Password/zeroizing-alloc | 1Password | - | 2026-12-22 | desktop app only: overwrites every heap block when it is freed (D-067) |
+| rustix | =1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/rustix | sunfishcode, bytecodealliance | - | 2026-12-22 | safe wrapper for `prctl`: the app cannot be dumped on Linux (D-067); was in the tree already |
+| keyring-core | =1.1.0 | MIT OR Apache-2.0 | https://github.com/open-source-cooperative/keyring-core.git | brotskydotcom | 2026-11-20 | 2026-12-22 | Android only: the interface of the keystore entry (same authors as `keyring`) |
+| android-native-keyring-store | =2.0.0 | MIT OR Apache-2.0 | https://github.com/open-source-cooperative/android-native-keyring-store.git | brotskydotcom, Andrepuel | 2026-11-30 | 2026-12-22 | Android only: secrets encrypted with a key in the Android keystore (D-078) |
+
+### Native desktop app (`apps/native`, own `Cargo.lock`)
+
+The window brings about 400 more crates than the core has. `cargo deny` checks them
+(`apps/native/deny.toml`); **`cargo vet` does not cover them yet**, and `gpui-kit` 1.1.0 was only a
+day old when it was added. This is the largest open supply-chain risk of the project.
+
+| Crate | Version | Licence | Repository | Owners | Release date | Checked | Reason |
+|-------|---------|---------|------------|--------|--------------|---------|--------|
+| gpui-kit | =1.1.0 | Apache-2.0 | https://github.com/longbridge/gpui-kit | huacnlee | 2026-12-21 | 2026-12-22 | the window, without a browser (asked for by the owner, D-077) |
+| url | =2.5.9 | MIT OR Apache-2.0 | https://github.com/servo/rust-url | SimonSapin, Hoverbear, seanmonstar, github:servo:cargo-publish, github:servo:rust-url | 2026-11-20 | 2026-12-22 | splits a web address before it is shown |
+| idna | =1.1.0 | MIT OR Apache-2.0 | https://github.com/servo/rust-url/ | SimonSapin, github:servo:cargo-publish, github:servo:rust-url | 2025-08-21 | 2026-12-22 | shows look-alike addresses in their plain form |
+| jiff | =1.1.1 | Unlicense OR MIT | https://github.com/BurntSushi/jiff | BurntSushi | 2026-12-09 | 2026-12-22 | local date and time of messages (`chrono` is unmaintained, RUSTSEC-2026-0543) |
+| image | =0.25.10 | MIT OR Apache-2.0 | https://github.com/image-rs/image | theotherphil, fintelia, 197g, github:image-rs:publish | 2026-03-10 | 2026-12-22 | the window icon on X11 |
+| embed-resource | =3.0.12 | MIT | https://github.com/nabijaczleweli/rust-embed-resource | nabijaczleweli | 2026-10-06 | 2026-12-22 | puts the icon into the Windows program (build time) |
 
 ## npm (development only)
 

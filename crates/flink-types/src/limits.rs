@@ -38,6 +38,8 @@ pub const MAX_TURN_SERVERS: usize = 16;
 pub const MAX_MIRRORS: usize = 16;
 pub const MAX_RELAY_HOSTS: usize = 64;
 pub const MASTER_SET_SIZE: usize = 9;
+/// Key changes a client keeps to pass on (at 64 KiB each at most).
+pub const MAX_KEPT_ROTATIONS: usize = 16;
 pub const MAX_MASTER_SIGNATURES: usize = 9;
 
 pub const NAME_MIN: usize = 3;

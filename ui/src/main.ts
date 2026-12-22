@@ -4,9 +4,9 @@ import { ask, createApp, type App, type Screen } from "./app.js";
 import { createTransport, type CallEvent } from "./core_api.js";
 import { callScreen } from "./screens/call.js";
 import { detectLang, setLang, t } from "./i18n.js";
-import { homeScreen } from "./screens/home.js";
+import { friendsScreen } from "./screens/friends.js";
 import { nameScreen, unlockScreen } from "./screens/onboarding.js";
-import { applyBigText } from "./screens/settings.js";
+import { applyLook } from "./screens/settings.js";
 import { createCoreWorker } from "./trusted.js";
 
 const POLL_MS = 1500;
@@ -20,24 +20,76 @@ async function start(): Promise<void> {
   const status = await core.call("status", {});
   const settings = status.account && !status.locked ? await core.call("get_settings", {}) : {};
   await setLang(detectLang(settings["lang"] ?? ""));
-  applyBigText(settings["big_text"] === "1");
+  applyLook(settings);
   document.title = t("app.title");
   const app = createApp(core, status, root, live);
-  let screen: Screen = !status.account ? nameScreen() : status.locked ? unlockScreen() : homeScreen();
+  app.autoLock = Number(settings["auto_lock"] ?? 0);
+  let screen: Screen = !status.account ? nameScreen() : status.locked ? unlockScreen() : friendsScreen();
   const show = app.show;
   app.show = (s: Screen) => {
     screen = s;
     show(s);
   };
   app.show(screen);
+  // Without this, a dropped file or link would open in place of the app.
+  const refuse = (ev: DragEvent): boolean => {
+    const files = ev.dataTransfer?.types.includes("Files") ?? false;
+    const writing = ev.target instanceof HTMLTextAreaElement || ev.target instanceof HTMLInputElement;
+    if (files || !writing) ev.preventDefault();
+    return files;
+  };
+  document.addEventListener("dragover", refuse);
+  document.addEventListener("drop", (ev) => {
+    const file = refuse(ev) ? ev.dataTransfer?.files[0] : undefined;
+    if (file && !document.querySelector("dialog[open]")) {
+      document.querySelector("[data-drop]")?.dispatchEvent(new CustomEvent("dropfile", { detail: file }));
+    }
+  });
+  // The back button of a phone closes what is on top before it leaves the app.
+  if (status.platform === "android") {
+    const open = (): HTMLElement | null =>
+      [...document.querySelectorAll<HTMLElement>("dialog[open]")].pop() ?? document.querySelector<HTMLElement>(".shell.show-main");
+    let waiting = false;
+    new MutationObserver(() => {
+      if (open() && !waiting) {
+        waiting = true;
+        history.pushState(null, "");
+      }
+    }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "open"] });
+    window.addEventListener("popstate", () => {
+      waiting = false;
+      const top = open();
+      if (top instanceof HTMLDialogElement) top.dispatchEvent(new Event("cancel", { cancelable: true })) && top.close();
+      else app.showList();
+    });
+  }
+  let lastInput = Date.now();
+  for (const kind of ["pointerdown", "pointermove", "keydown", "wheel"]) {
+    document.addEventListener(kind, () => (lastInput = Date.now()), { capture: true, passive: true });
+  }
   const poll = async (): Promise<void> => {
+    const idle = Date.now() - lastInput;
+    if (app.autoLock > 0 && app.status.password && !app.status.locked && !screen.fastPoll && idle > app.autoLock * 60000) {
+      await app.lock(unlockScreen());
+    }
     if (app.status.account && !app.status.locked) {
       try {
         const events = await core.call("events", {});
-        if (events.some((e) => e.kind === "contact_request")) app.say(t("home.new_request"));
+        const request = events.find((e) => e.kind === "contact_request");
+        if (request) app.say(t("friends.new_request", { name: request.name }));
+        if (events.some((e) => e.kind === "update")) {
+          const u = await core.call("update_status", {});
+          const ready = u.phase === "ready" ? (u.latest ?? "") : "";
+          if (ready && ready !== app.updateReady) app.say(t("update.notice", { v: ready }));
+          app.updateReady = ready;
+        }
         const offers = events.filter((e): e is CallEvent => e.kind === "call" && e.signal === "offer");
         if (offers.length > 0 && !screen.fastPoll) void incomingCall(app, offers[0] as CallEvent);
-        if (events.length > 0) screen.onEvents?.(app, events);
+        if (events.length > 0) {
+          screen.onEvents?.(app, events);
+          // Screens inside the shell always follow: the chat list shows every change.
+          if (!screen.onEvents && screen.shell) app.refresh();
+        }
       } catch {
         // The next poll tries again.
       }
@@ -45,6 +97,10 @@ async function start(): Promise<void> {
     setTimeout(() => void poll(), screen.fastPoll ? FAST_POLL_MS : POLL_MS);
   };
   void poll();
+  // Messages that came while the window was in the background count as read once it is seen.
+  window.addEventListener("focus", () => {
+    if (screen.shell) app.refresh();
+  });
 }
 
 // An incoming call asks first; nothing is sent (no camera, no answer) until accepted.

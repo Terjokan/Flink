@@ -17,7 +17,6 @@
 
 mod ceremony_commands;
 mod manifest_input;
-mod master_key_file;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

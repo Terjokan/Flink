@@ -7,9 +7,28 @@ use zeroize::Zeroizing;
 
 use crate::StoreError;
 
-const KEY_FILE: &str = "flink.key";
+use keyring_core::Entry;
+
+/// On Android secrets are encrypted by a key in the system's keystore, which never leaves it.
+#[cfg(target_os = "android")]
+fn use_android_keystore() -> Result<(), StoreError> {
+    static READY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let ready = READY.get_or_init(|| match android_native_keyring_store::Store::new() {
+        Ok(store) => {
+            keyring_core::set_default_store(store);
+            true
+        }
+        Err(e) => {
+            tracing::warn!(event = "store.keystore_unavailable", error = %e);
+            false
+        }
+    });
+    ready.then_some(()).ok_or(StoreError::KeychainUnavailable)
+}
+
+pub(crate) const KEY_FILE: &str = "flink.key";
 const MAGIC: &[u8; 5] = b"FLKK1";
-const KEYCHAIN_SERVICE: &str = "flink";
+pub(crate) const KEYCHAIN_SERVICE: &str = "flink";
 
 /// Where the database key is kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,13 +60,25 @@ impl KeyProtection {
     }
 }
 
-fn keychain_user(dir: &Path) -> String {
+fn keychain_user(dir: &Path, what: &str) -> String {
     let h = blake3::hash(dir.to_string_lossy().as_bytes());
-    format!("database-{}", h.to_hex().get(..16).unwrap_or_default())
+    format!("{what}-{}", h.to_hex().get(..16).unwrap_or_default())
 }
 
-fn keychain_entry(dir: &Path) -> Result<keyring::Entry, StoreError> {
-    keyring::Entry::new(KEYCHAIN_SERVICE, &keychain_user(dir))
+fn keychain_entry(dir: &Path) -> Result<Entry, StoreError> {
+    keychain_entry_for(dir, "database")
+}
+
+pub(crate) fn keychain_entry_for(dir: &Path, what: &str) -> Result<Entry, StoreError> {
+    #[cfg(target_os = "android")]
+    {
+        use_android_keystore()?;
+        Entry::new(KEYCHAIN_SERVICE, &keychain_user(dir, what))
+            .map_err(|_| StoreError::KeychainUnavailable)
+    }
+    #[cfg(not(target_os = "android"))]
+    keyring::Entry::new(KEYCHAIN_SERVICE, &keychain_user(dir, what))
+        .map(|e| e.inner)
         .map_err(|_| StoreError::KeychainUnavailable)
 }
 
@@ -81,6 +112,14 @@ fn write_key_file(dir: &Path, protection: KeyProtection, payload: &[u8]) -> Resu
     fs::rename(&tmp, &path).map_err(|_| StoreError::Io)
 }
 
+/// Stores the key as [`KeyProtection::Keychain`] says.
+pub(crate) fn keep_in_keychain(dir: &Path, key: &SecretBytes<32>) -> Result<(), StoreError> {
+    keychain_entry(dir)?
+        .set_secret(key.expose_secret())
+        .map_err(|_| StoreError::KeychainUnavailable)?;
+    write_key_file(dir, KeyProtection::Keychain, &[])
+}
+
 /// Creates a fresh random database key, stores it as `protection` says, returns it.
 pub fn create_database_key(
     dir: &Path,
@@ -89,17 +128,10 @@ pub fn create_database_key(
 ) -> Result<SecretBytes<32>, StoreError> {
     let key = SecretBytes::new(random_array().map_err(|_| StoreError::Io)?);
     match protection {
-        KeyProtection::Keychain => {
-            keychain_entry(dir)?
-                .inner
-                .set_secret(key.expose_secret())
-                .map_err(|_| StoreError::KeychainUnavailable)?;
-            write_key_file(dir, protection, &[])?;
-        }
+        KeyProtection::Keychain => keep_in_keychain(dir, &key)?,
         KeyProtection::KeychainAndPassphrase => {
             let pass = passphrase.ok_or(StoreError::PassphraseRequired)?;
             keychain_entry(dir)?
-                .inner
                 .set_secret(&wrap(&key, pass)?)
                 .map_err(|_| StoreError::KeychainUnavailable)?;
             write_key_file(dir, protection, &[])?;
@@ -128,7 +160,6 @@ pub fn load_database_key(
         KeyProtection::Keychain => {
             let secret = Zeroizing::new(
                 keychain_entry(dir)?
-                    .inner
                     .get_secret()
                     .map_err(|_| StoreError::KeychainUnavailable)?,
             );
@@ -137,7 +168,6 @@ pub fn load_database_key(
         KeyProtection::KeychainAndPassphrase => {
             let pass = passphrase.ok_or(StoreError::PassphraseRequired)?;
             let wrapped = keychain_entry(dir)?
-                .inner
                 .get_secret()
                 .map_err(|_| StoreError::KeychainUnavailable)?;
             unwrap_key(&wrapped, pass)

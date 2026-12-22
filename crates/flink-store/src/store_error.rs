@@ -13,6 +13,8 @@ pub enum StoreError {
     PassphraseRequired,
     #[error("key file is damaged")]
     BadKeyFile,
+    #[error("this code is already in use")]
+    SameCode,
     #[error("i/o error")]
     Io,
     #[error("database was written by a newer version")]

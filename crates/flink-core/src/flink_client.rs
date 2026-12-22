@@ -1,7 +1,8 @@
-use std::collections::BTreeMap;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use flink_chat::{ChatEvent, Messenger, OutgoingEnvelope, decode_invite_link};
+use flink_chat::{ChatEvent, MessageRef, Messenger, OutgoingEnvelope, decode_invite_link};
 use flink_mailbox::{DEFAULT_COPIES, MAILBOX_POW_BITS, MailboxOwner, envelope_id};
 use flink_net::{InboundRequest, Multiaddr, NodeHandle, PeerId, RpcKind};
 use flink_store::Store;
@@ -18,6 +19,8 @@ pub fn presence_key(peer: &PeerId) -> Vec<u8> {
     [b"flink/v1/presence/".as_slice(), &peer.to_bytes()].concat()
 }
 
+/// A pass over the outbox stops after this many mailboxes that nobody took.
+const MAX_FAILED_MAILBOXES: usize = 8;
 /// Envelopes asked for per fetch request.
 const FETCH_BATCH: u32 = 64;
 /// Status of a successful mailbox or direct request.
@@ -64,7 +67,23 @@ pub struct FlinkClient<S: Store> {
     pub(crate) share_downloads: bool,
     pub(crate) blob_pow_bits: u32,
     pub(crate) max_file_size: u64,
+    /// Devices that are being dialled, or could not be reached a moment ago.
+    unreachable: Arc<Mutex<HashMap<PeerId, Unreachable>>>,
 }
+
+#[derive(Clone, Copy)]
+enum Unreachable {
+    Dialling,
+    Since(Instant),
+}
+
+/// How long a message waits for a direct connection before it goes to the mailbox. The dialling
+/// goes on meanwhile, so that the next message may go directly.
+const DIRECT_WAIT: Duration = Duration::from_millis(1500);
+/// How long a connected device may take to accept a message.
+const DIRECT_ANSWER: Duration = Duration::from_secs(5);
+/// A device that cannot be reached (a phone behind NAT) is not dialled again for this long.
+const DIRECT_AGAIN: Duration = Duration::from_secs(60);
 
 /// Direct deliveries waiting to be processed. When full, senders are refused and use the
 /// mailbox instead.
@@ -107,6 +126,32 @@ async fn accept_direct(
     }
 }
 
+/// Connects to a device through its presence record (or an existing connection).
+pub(crate) async fn connect_device(net: &NodeHandle, peer: PeerId) -> bool {
+    if net.handshake(peer).await.is_ok() {
+        return true;
+    }
+    let Ok(bytes) = net.get_record(presence_key(&peer)).await else {
+        return false;
+    };
+    let Ok(record) = decode_limited::<pb::PresenceRecord>(&bytes) else {
+        return false;
+    };
+    if record.expires < now_unix() {
+        return false;
+    }
+    for raw in record.addrs {
+        let Ok(addr) = Multiaddr::try_from(raw) else {
+            continue;
+        };
+        let addr = addr.with_p2p(peer).unwrap_or_else(|a| a);
+        if net.dial(addr).await.is_ok() && net.handshake(peer).await.is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
 impl<S: Store> FlinkClient<S> {
     /// Must be called inside the tokio runtime that drives the node.
     pub fn new(
@@ -137,6 +182,7 @@ impl<S: Store> FlinkClient<S> {
             share_downloads: false,
             blob_pow_bits: flink_mailbox::BLOB_POW_BITS,
             max_file_size: flink_types::limits::MAX_FILE_SIZE,
+            unreachable: Arc::default(),
         })
     }
 
@@ -156,6 +202,10 @@ impl<S: Store> FlinkClient<S> {
 
     pub fn messenger_mut(&mut self) -> &mut Messenger<S> {
         &mut self.messenger
+    }
+
+    pub fn blobs(&self) -> Option<&SharedBlobs> {
+        self.blobs.as_ref()
     }
 
     pub fn net(&self) -> &NodeHandle {
@@ -325,7 +375,7 @@ impl<S: Store> FlinkClient<S> {
             .start_contact(&invite, &published, now)
             .await?;
         self.sync_tokens(now).await?;
-        self.deliver_all(out).await?;
+        self.deliver_all(out, None, now).await?;
         Ok(id)
     }
 
@@ -335,8 +385,11 @@ impl<S: Store> FlinkClient<S> {
         now: u64,
     ) -> Result<Vec<ChatEvent>, CoreError> {
         let (events, out) = self.messenger.accept_contact(contact_id, now).await?;
-        self.sync_tokens(now).await?;
-        self.deliver_all(out).await?;
+        // Without a server now, the answer waits in the outbox and the tokens go up later.
+        if let Err(e) = self.sync_tokens(now).await {
+            tracing::debug!(event = "client.tokens_later", error = %e);
+        }
+        self.deliver_all(out, None, now).await?;
         Ok(events)
     }
 
@@ -350,7 +403,7 @@ impl<S: Store> FlinkClient<S> {
         self.messenger
             .save_message(&stored(contact_id, &id, now, now, true, text))
             .await?;
-        self.deliver_all(out).await?;
+        self.deliver_all(out, Some((*contact_id, id)), now).await?;
         Ok(id)
     }
 
@@ -370,7 +423,7 @@ impl<S: Store> FlinkClient<S> {
             ..stored(contact_id, &id, now, now, true, "")
         };
         self.messenger.save_message(&record).await?;
-        self.deliver_all(out).await?;
+        self.deliver_all(out, Some((*contact_id, id)), now).await?;
         Ok(id)
     }
 
@@ -382,7 +435,7 @@ impl<S: Store> FlinkClient<S> {
         now: u64,
     ) -> Result<[u8; 32], CoreError> {
         let (gid, out) = self.messenger.create_group(title, members, now).await?;
-        self.deliver_all(out).await?;
+        self.deliver_all(out, None, now).await?;
         Ok(gid)
     }
 
@@ -394,7 +447,7 @@ impl<S: Store> FlinkClient<S> {
         now: u64,
     ) -> Result<(), CoreError> {
         let out = self.messenger.add_group_member(gid, member, now).await?;
-        self.deliver_all(out).await
+        self.deliver_all(out, None, now).await
     }
 
     /// Removes a member from a group we administer (new epoch, new sender keys).
@@ -405,7 +458,7 @@ impl<S: Store> FlinkClient<S> {
         now: u64,
     ) -> Result<(), CoreError> {
         let out = self.messenger.remove_group_member(gid, member, now).await?;
-        self.deliver_all(out).await
+        self.deliver_all(out, None, now).await
     }
 
     pub async fn send_group_text(
@@ -418,7 +471,7 @@ impl<S: Store> FlinkClient<S> {
         let mut record = stored(gid, &id, now, now, true, text);
         record.sender_account = self.messenger.account_id().to_vec();
         self.messenger.save_message(&record).await?;
-        self.deliver_all(out).await?;
+        self.deliver_all(out, Some((*gid, id)), now).await?;
         Ok(id)
     }
 
@@ -429,15 +482,66 @@ impl<S: Store> FlinkClient<S> {
         signal: pb::CallSignal,
         now: u64,
     ) -> Result<(), CoreError> {
-        let out = self.messenger.send_call_signal(to, signal, now).await?;
-        self.deliver_all(out).await
-    }
-
-    async fn deliver_all(&self, out: Vec<OutgoingEnvelope>) -> Result<(), CoreError> {
-        for e in out {
+        // Never queued: a call offer that arrives later is worse than none.
+        for e in self.messenger.send_call_signal(to, signal, now).await? {
             self.deliver(&e).await?;
         }
         Ok(())
+    }
+
+    /// Sends envelopes; what no server takes now waits in the outbox (D-068).
+    async fn deliver_all(
+        &self,
+        out: Vec<OutgoingEnvelope>,
+        message: Option<MessageRef>,
+        now: u64,
+    ) -> Result<(), CoreError> {
+        for e in out {
+            if let Err(err) = self.deliver(&e).await {
+                tracing::info!(event = "client.queued", error = %err);
+                self.messenger
+                    .queue_envelope(&e, message.as_ref(), now)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Tries the outbox again, oldest first. Returns the chats whose messages changed and
+    /// whether something still waits.
+    pub async fn retry_outbox(&self, now: u64) -> Result<(BTreeSet<[u8; 32]>, bool), CoreError> {
+        let mut changed = BTreeSet::new();
+        // One failure per mailbox and pass: more would only fail the same way.
+        let mut unreachable: BTreeSet<Vec<u8>> = BTreeSet::new();
+        for (key, r) in self.messenger.outbox().await? {
+            let chat = <[u8; 32]>::try_from(r.chat_id.as_slice()).ok();
+            if r.expires_at <= now {
+                if let Some(chat) = &chat {
+                    self.messenger.mark_failed(chat, &r.message_id).await?;
+                }
+            } else {
+                if unreachable.contains(&r.mailbox_id) || unreachable.len() >= MAX_FAILED_MAILBOXES
+                {
+                    continue;
+                }
+                let Ok(mailbox_id) = <[u8; 32]>::try_from(r.mailbox_id.as_slice()) else {
+                    continue;
+                };
+                let envelope = OutgoingEnvelope {
+                    mailbox_id,
+                    frame: r.frame,
+                    peer_id: (!r.peer_id.is_empty()).then_some(r.peer_id),
+                    contact_request: r.contact_request,
+                };
+                if self.deliver(&envelope).await.is_err() {
+                    unreachable.insert(r.mailbox_id);
+                    continue;
+                }
+            }
+            self.messenger.remove_from_outbox(&key).await?;
+            changed.extend(chat);
+        }
+        Ok((changed, !unreachable.is_empty()))
     }
 
     /// Direct to the device if it is online, otherwise to the mailbox holders.
@@ -460,51 +564,63 @@ impl<S: Store> FlinkClient<S> {
                 Err(err) => tracing::debug!(event = "client.put_failed", error = %err),
             }
         }
-        //TODO: outbox with retries and post-put storage challenges as in the simulator (M5).
+        //TODO: post-put storage challenges as in the simulator (M5).
         if stored == 0 {
             return Err(CoreError::NotDelivered);
         }
         Ok(false)
     }
 
+    fn unreachable(&self) -> std::sync::MutexGuard<'_, HashMap<PeerId, Unreachable>> {
+        self.unreachable
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether a device can be reached directly, found out within [`DIRECT_WAIT`].
+    async fn reachable(&self, peer: PeerId) -> bool {
+        {
+            let mut known = self.unreachable();
+            known
+                .retain(|_, u| !matches!(u, Unreachable::Since(at) if at.elapsed() > DIRECT_AGAIN));
+            if known.contains_key(&peer) {
+                return false;
+            }
+            known.insert(peer, Unreachable::Dialling);
+        }
+        let (net, unreachable) = (self.net.clone(), self.unreachable.clone());
+        let dialling = tokio::spawn(async move {
+            let connected = connect_device(&net, peer).await;
+            let mut known = unreachable
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if connected {
+                known.remove(&peer);
+            } else {
+                known.insert(peer, Unreachable::Since(Instant::now()));
+            }
+            connected
+        });
+        matches!(
+            tokio::time::timeout(DIRECT_WAIT, dialling).await,
+            Ok(Ok(true))
+        )
+    }
+
     async fn try_direct(&self, peer: PeerId, frame: &[u8]) -> bool {
-        if !self.try_connect(peer).await {
+        if !self.reachable(peer).await {
             return false;
         }
         let body = encode_canonical(&pb::DirectDelivery {
             frame: frame.to_vec(),
         });
-        match self.net.request(peer, RpcKind::Direct, body).await {
-            Ok(reply) => {
-                decode_limited::<pb::DirectAck>(&reply).is_ok_and(|a| a.status == STATUS_OK)
-            }
-            Err(_) => false,
+        let answer = self.net.request(peer, RpcKind::Direct, body);
+        if let Ok(Ok(reply)) = tokio::time::timeout(DIRECT_ANSWER, answer).await {
+            return decode_limited::<pb::DirectAck>(&reply).is_ok_and(|a| a.status == STATUS_OK);
         }
-    }
-
-    /// Connects to a device through its presence record (or an existing connection).
-    pub(crate) async fn try_connect(&self, peer: PeerId) -> bool {
-        if self.net.handshake(peer).await.is_ok() {
-            return true;
-        }
-        let Ok(bytes) = self.net.get_record(presence_key(&peer)).await else {
-            return false;
-        };
-        let Ok(record) = decode_limited::<pb::PresenceRecord>(&bytes) else {
-            return false;
-        };
-        if record.expires < now_unix() {
-            return false;
-        }
-        for raw in record.addrs {
-            let Ok(addr) = Multiaddr::try_from(raw) else {
-                continue;
-            };
-            let addr = addr.with_p2p(peer).unwrap_or_else(|a| a);
-            if self.net.dial(addr).await.is_ok() && self.net.handshake(peer).await.is_ok() {
-                return true;
-            }
-        }
+        // Gone without a goodbye. If the message did arrive, the second copy is a known one.
+        let gone = Unreachable::Since(Instant::now());
+        self.unreachable().insert(peer, gone);
         false
     }
 

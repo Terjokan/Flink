@@ -83,6 +83,13 @@ fn local_commands() {
         .unwrap()
         .unwrap();
         assert_eq!(preview["accountId"], p["accountId"]);
+        // Server addresses behind the invite do not change what the invite says.
+        let with_servers = flink_chat::add_invite_servers(&link, &["/dns/a.example/tcp/1".into()]);
+        assert_ne!(with_servers, link);
+        assert_eq!(
+            flink_chat::decode_invite_link(&with_servers).unwrap(),
+            flink_chat::decode_invite_link(&link).unwrap()
+        );
         let upper = local_command(
             &mut m,
             &mut invite,

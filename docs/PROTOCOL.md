@@ -129,7 +129,7 @@ Defined in `crates/flink-net`.
 |---|---|---|
 | BLAKE3(`flink/v1/prekey-record-key`, account id \|\| device id) | `PublishedPrekeys` | each device |
 | `flink/v1/presence/` + peer id bytes | `PresenceRecord` (addrs, expires = now + 1 h) | each device |
-| `flink/v1/manifest` | `MasterSigned` | `flink-node --publish-manifest` |
+| `flink/v1/manifest` | `MasterSigned` | `flink-server --publish-manifest` |
 | `flink/v1/registry-root/` + epoch (u64 BE) | `SignedEpochRoot` | clients (helper in flink-core, only used in tests) |
 
 ## 5. Envelopes and padding
@@ -178,7 +178,7 @@ the app as `ChatEvent::Other`; anything else from others is refused.
 
 ## 7. Domain-separation contexts
 
-`flink-crypto/src/context.rs` defines 52 strings, each for one purpose (D-058). A unit test checks that all are unique,
+`flink-crypto/src/context.rs` defines 56 strings, each for one purpose (D-058). A unit test checks that all are unique,
 start with `flink/v1/` and are at most 64 bytes. BLAKE3 hashes use derive-key mode with the context.
 
 | Context | Used for |
@@ -220,11 +220,13 @@ start with `flink/v1/` and are at most 64 bytes. BLAKE3 hashes use derive-key mo
 | `flink/v1/call-frame-key` | HKDF: call frame keys (D-054) |
 | `flink/v1/node-pow`, `flink/v1/mailbox-pow`, `flink/v1/name-pow`, `flink/v1/blob-pow` | proofs of work (mailbox creation, node id, name claim, blob) |
 | `flink/v1/contact-request-pow`, `flink/v1/contact-request-digest` | contact-request proof of work, and the digest of `sealed` it covers |
+| `flink/v1/history-key` | local only: second seal of stored messages (D-067) |
+| `flink/v1/update-file-key` | key of an update file, from its SHA-256 (D-070) |
 | `flink/v1/storage-key`, `flink/v1/storage-record` | reserved, not used |
 
 Other fixed strings outside this table: the akd domain label `flink/v1/registry-akd`, the DHT
 keys in section 4, the invite prefix `flink:invite/`, and the snapshot and key-file magics
-`FLKB1`, `FLKK1`, `FLKM1`.
+`FLKB1`, `FLKK1`, `FLKK2`, `FLKM1`.
 
 Proof of work (`proof_of_work.rs`): BLAKE3(context) over `subject || nonce` must start with
 `bits` zero bits; the solver uses an 8-byte counter.
@@ -234,7 +236,8 @@ Proof of work (`proof_of_work.rs`): BLAKE3(context) over `subject || nonce` must
 1. The inviter calls `create_invite`: a fresh random 32-byte invite token (its hash is stored
    locally under `invite:`), and an `Invite { protocol_version, account_key, contact_mailbox_id,
    prekey_bundle_ref, display_name, send_token }`. Field 3 is reserved (certificates do not fit).
-2. Link = `flink:invite/` + base32 (RFC 4648, no padding) of the canonical `Invite`. The QR code
+2. Link = `flink:invite/` + base32 (RFC 4648, no padding) of the canonical `Invite`, optionally
+   followed by `.` and the base32 of up to 4 server multiaddrs, one per line (unsigned hints, D-060). The QR code
    carries the link in upper case, error correction L (D-053). Links are about 3.4 KB (OQ-012);
    scanning with a camera is not implemented (OQ-029).
 3. The scanner parses the link (prefix in any case, body at most 5 000 characters,
@@ -290,8 +293,9 @@ secret, `mailbox_id` = BLAKE3(`flink/v1/mailbox-id`, secret), and a separate hyb
 derived from an auth seed that never leaves the device.
 
 Holders are the 5 DHT servers closest to the mailbox id (`holders_for`, `DEFAULT_COPIES`).
-Weighting by availability, the outbox and post-put storage challenges exist only in the
-simulator (OQ-013, D-025..D-027). Holders do not replicate to each other: the `replicate`
+Weighting by availability and post-put storage challenges exist only in the simulator
+(OQ-013, D-025..D-027). A sender that reaches no holder keeps the envelope and tries again until
+`expires_hour` (D-068). Owners repeat create and token upload every 30 minutes. Holders do not replicate to each other: the `replicate`
 request is handled like `put`, but no code sends it.
 
 - **Create**: `MailboxCreate { mailbox_id, owner_key, quota_bytes (0 = 4 MiB default),
@@ -471,13 +475,24 @@ download marker is a placeholder (OQ-022); saved paths are forgotten on restart 
   copy of the newest is accepted again), `expires_at` in the future, and a `next_master_set`
   must have nine distinct keys and a higher set id; it then replaces the set. A newer build's
   pinned set with a higher id replaces a stored older set, keeping the counter.
-- Distribution (D-056): one DHT record at key `flink/v1/manifest`. `flink-node --publish-manifest
+- Distribution (D-056): one DHT record at key `flink/v1/manifest`. `flink-server --publish-manifest
   FILE` verifies the file against the pinned set and puts it every hour. The desktop fetches it
   after going online and every 6 hours, stores the state in the encrypted store, and adds the
   manifest's bootstrap nodes. Anyone can overwrite the record; clients refuse older or invalid
-  ones (OQ-037).
-- Not implemented (OQ-036): HTTPS mirrors, downloading and installing the desktop artifact (only
-  `verify_artifact` for SHA-256, BLAKE3 and size exists), the PWA service worker,
+  ones and publish the newest one they verified again (D-070).
+- Update files (D-070): an artifact URL `flink-blob:<hex blob id>` names a normal blob (section 15)
+  whose file key is BLAKE3(`flink/v1/update-file-key`, SHA-256 of the file). Clients fetch it from blob
+  holders and contacts, then check size, SHA-256 and BLAKE3 against the manifest.
+- Drafts (D-069): a `.flink-update` file is a `MasterSigned` with fewer than five signatures. Copies of
+  the same body are merged by adding their valid signatures.
+- Not implemented (OQ-036): HTTPS mirrors, the PWA service worker,
   ceremony fields for registry, witness and TURN keys, and enforcing `min_protocol_version`,
-  `grace_deadline` and `security_critical`. No production master set exists yet, so no build
+  `grace_deadline` (`security_critical` is only shown). No production master set exists yet, so no build
   accepts a manifest (D-055, OQ-038).
+- Key renewal (D-074): `MasterKeyRenewal` holds a holder's new key, signed by the old key and by the
+  new key itself. `KeyChangeDraft { renewals, signatures, newest_manifest }` travels between the
+  holders. The rotation to sign is computed from the renewals and the newest manifest, so all
+  holders sign the same bytes. The finished rotation names that manifest by hash
+  (`current_manifest`); it is the only object of the old set that still counts afterwards.
+- Every rotation has its own DHT record, named after the set it replaces. Clients follow the chain
+  before they look for a manifest, keep the last 16 rotations and publish them again.

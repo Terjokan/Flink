@@ -2,11 +2,17 @@
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts, named as in the UI"
+)]
 pub struct StatusView {
     pub account: bool,
     pub locked: bool,
     pub network: bool,
     pub platform: &'static str,
+    /// The app asks for a password at the start.
+    pub password: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -36,6 +42,22 @@ pub struct GroupView {
     pub id: String,
     pub title: String,
     pub member: bool,
+    /// Account ids of everyone in the group (names come from the contact list).
+    pub members: Vec<GroupMemberView>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct GroupMemberView {
+    pub id: String,
+    pub admin: bool,
+}
+
+/// One line of the chat list: the newest message and the unread count.
+#[derive(Debug, Serialize)]
+pub struct ChatSummaryView {
+    pub id: String,
+    pub last: Option<MessageView>,
+    pub unread: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -47,12 +69,22 @@ pub struct FileView {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts, named as in the UI"
+)]
 pub struct MessageView {
     pub id: String,
     pub outgoing: bool,
     pub text: String,
     pub sent_at: u64,
     pub delivered: bool,
+    /// No server took it yet; it is sent again by itself.
+    pub waiting: bool,
+    /// Given up after two weeks.
+    pub failed: bool,
+    /// The text was not decrypted for this answer.
+    pub hidden: bool,
     pub sender: String,
     pub file: Option<FileView>,
 }
@@ -101,5 +133,11 @@ pub enum UiEventView {
         secret: String,
         relay_only: bool,
     },
+    /// The connection to the network came up or went down.
+    Network {
+        online: bool,
+    },
+    /// Something about updates changed.
+    Update,
     Revoked,
 }

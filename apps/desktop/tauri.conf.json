@@ -9,7 +9,7 @@
   "app": {
     "withGlobalTauri": false,
     "windows": [
-      { "label": "main", "title": "Flink", "width": 960, "height": 720, "minWidth": 360, "minHeight": 480 }
+      { "label": "main", "title": "Flink", "width": 1180, "height": 760, "minWidth": 360, "minHeight": 480, "dragDropEnabled": false }
     ],
     "security": {
       "csp": "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob:; media-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types flink-worker tauri",

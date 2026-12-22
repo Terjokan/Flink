@@ -3,7 +3,7 @@
 //! jobs over a channel and run between the ticks of the receive loop.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -11,23 +11,38 @@ use tokio::sync::{mpsc, oneshot};
 
 use flink_chat::{CallSession, ChatEvent, Messenger};
 use flink_core::{FlinkClient, SharedBlobs, now_unix};
+use flink_crypto::SecretBytes;
 use flink_mailbox::{BlobHolder, BlobHolderConfig};
 use flink_net::{Multiaddr, NetConfig, PeerId, identity};
 use flink_store::{
-    KeyProtection, SqlStore, Store, StoreError, Table, create_database_key, load_database_key,
+    KeyProtection, Opened, SqlStore, Store, StoreError, Table, create_database_key, create_lock,
+    has_lock, open_lock, replace_after_duress,
 };
 use flink_types::pb;
 use flink_ui_bridge::{UiError, UiEventView, event_view};
 
+use crate::desktop_network::{Hosted, Network, parse_server};
+use crate::desktop_update::{UpdateConfig, Updates};
+use crate::os_open::{Computer, Device};
+
 const NODE_KEY: &[u8] = b"desktop:node_key";
 const DB_FILE: &str = "flink.db";
 const KEY_FILE: &str = "flink.key";
+/// Folders in the data directory that belong to the account.
+const DATA_DIRS: [&str; 5] = ["blobs", "host", "host-blobs", "update", "release"];
+/// How long opening the account waits for a server. Others are tried in the background.
+const ONLINE_PATIENCE: Duration = Duration::from_secs(4);
+/// After a server came back, publishing is tried again at this distance until it worked.
+const PUBLISH_EVERY_TICKS: u32 = 8;
 /// Direct deliveries (call signalling) are processed every tick, mailboxes every 8th.
 const RECEIVE_EVERY: Duration = Duration::from_millis(250);
 const MAILBOX_EVERY_TICKS: u32 = 8;
 const ANNOUNCE_EVERY_TICKS: u32 = 7200;
 /// The manifest is looked for again every six hours.
 const UPDATE_EVERY_TICKS: u32 = 86_400;
+/// Waiting messages are tried again after 10 s, then at growing distances up to 10 min.
+const OUTBOX_FIRST_TICKS: u32 = 40;
+const OUTBOX_LONGEST_TICKS: u32 = 2400;
 /// Local blob store for files this device sends.
 const BLOB_QUOTA: u64 = 8 << 30;
 
@@ -36,14 +51,22 @@ pub struct Session {
     pub invite: Option<String>,
     pub events: Vec<UiEventView>,
     /// Downloads saved in this run: (chat, message) -> path.
-    pub saved: HashMap<([u8; 32], Vec<u8>), PathBuf>,
+    pub saved: SavedFiles,
     /// Calls we are in, by call id.
     pub calls: HashMap<[u8; 16], CallSession>,
     /// Offers not answered yet: call id -> (caller, offer).
     pub offers: HashMap<[u8; 16], ([u8; 32], pb::CallSignal)>,
+    /// Servers, and the server inside the app.
+    pub network: Network,
     /// Release manifest state (M12).
-    pub update: crate::desktop_update::UpdateInfo,
+    pub update: Updates,
+    /// When the outbox is tried next (tick number), and the distance to the try after that.
+    outbox_at: u32,
+    outbox_wait: u32,
 }
+
+/// Downloads saved in this run: (chat, message) -> path. Shared with running downloads.
+pub type SavedFiles = Arc<Mutex<HashMap<([u8; 32], Vec<u8>), PathBuf>>>;
 
 /// Unanswered offers kept at most (a flood of offers cannot grow memory).
 const MAX_PENDING_OFFERS: usize = 16;
@@ -93,13 +116,24 @@ pub struct Host {
     pub downloads: PathBuf,
     pub bootstrap: Vec<(PeerId, Multiaddr)>,
     pub session: Option<Session>,
+    /// What updates need to know about this installation.
+    pub updates: UpdateConfig,
+    /// The server inside the app while the account is locked.
+    kept_server: Option<Hosted>,
+    pub device: Box<dyn Device>,
+    /// Set after an update was installed: start this file and end.
+    pub restart: Option<PathBuf>,
 }
 
 const JOB_QUEUE: usize = 64;
 
 impl Desktop {
     /// Starts the core thread (8 MiB stack, D-032) with its own single-threaded runtime.
-    pub fn start(data: PathBuf, downloads: PathBuf) -> std::io::Result<Self> {
+    pub fn start(
+        data: PathBuf,
+        downloads: PathBuf,
+        device: impl Device + 'static,
+    ) -> std::io::Result<Self> {
         let (jobs, rx) = mpsc::channel(JOB_QUEUE);
         std::thread::Builder::new()
             .name("flink-core".into())
@@ -109,19 +143,40 @@ impl Desktop {
                     .enable_all()
                     .build();
                 match runtime {
-                    Ok(rt) => rt.block_on(Host::new(data, downloads, bootstrap_addrs()).run(rx)),
+                    Ok(rt) => {
+                        let mut host = Host::new(data, downloads, bootstrap_addrs());
+                        host.updates.installed = device.installed();
+                        host.device = Box::new(device);
+                        rt.block_on(host.run(rx));
+                    }
                     Err(e) => tracing::error!(event = "desktop.runtime_failed", error = %e),
                 }
             })?;
         Ok(Self { jobs })
     }
+
+    /// One command from the UI. The error is a short code, never a detail.
+    pub async fn call(&self, cmd: String, req: Value) -> Result<Value, String> {
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        let failed = || UiError::Failed.code().to_owned();
+        self.jobs
+            .send(Job { cmd, req, reply })
+            .await
+            .map_err(|_| failed())?;
+        answer
+            .await
+            .map_err(|_| failed())?
+            .map_err(|e| e.code().to_owned())
+    }
 }
 
 #[allow(clippy::needless_pass_by_value, reason = "used as map_err(store_err)")]
-fn store_err(e: StoreError) -> UiError {
+pub(crate) fn store_err(e: StoreError) -> UiError {
     tracing::warn!(event = "desktop.store_failed", error = %e);
     match e {
         StoreError::WrongKey | StoreError::PassphraseRequired => UiError::WrongPassphrase,
+        StoreError::SameCode => UiError::CodeInUse,
+        StoreError::KeychainUnavailable => UiError::PassphraseNeeded,
         _ => UiError::Failed,
     }
 }
@@ -141,20 +196,11 @@ async fn node_key(store: &SqlStore) -> Result<identity::Keypair, UiError> {
     Ok(k)
 }
 
-/// Bootstrap nodes. Until the signed manifest exists (M12) they come from FLINK_BOOTSTRAP
-/// (comma-separated multiaddrs with /p2p/<id>), for development only (OQ-028).
+/// Extra servers from FLINK_BOOTSTRAP (comma-separated multiaddrs with /p2p/<id>), for
+/// development. People add servers in the app (`desktop_network`).
 pub fn bootstrap_addrs() -> Vec<(PeerId, Multiaddr)> {
     let raw = std::env::var("FLINK_BOOTSTRAP").unwrap_or_default();
-    raw.split(',')
-        .filter_map(|s| s.trim().parse::<Multiaddr>().ok())
-        .filter_map(|a| {
-            let peer = a.iter().find_map(|p| match p {
-                flink_net::Protocol::P2p(id) => Some(id),
-                _ => None,
-            })?;
-            Some((peer, a))
-        })
-        .collect()
+    raw.split(',').filter_map(parse_server).collect()
 }
 
 async fn go_online(
@@ -162,7 +208,8 @@ async fn go_online(
     keypair: identity::Keypair,
     data: &Path,
     bootstrap: &[(PeerId, Multiaddr)],
-) -> Result<FlinkClient<SqlStore>, UiError> {
+    kept: Option<Hosted>,
+) -> Result<(FlinkClient<SqlStore>, Network), UiError> {
     let mut config = NetConfig::new(
         keypair,
         vec!["/ip4/0.0.0.0/tcp/0".parse().map_err(|_| UiError::Failed)?],
@@ -175,22 +222,48 @@ async fn go_online(
         BlobHolder::open(&data.join("blobs"), BlobHolderConfig::new(BLOB_QUOTA))
             .map_err(|_| UiError::Failed)?,
     ));
-    for (peer, addr) in bootstrap.iter().cloned() {
-        let _ = handle.add_peer(peer, addr.clone()).await;
-        if handle.dial(addr).await.is_ok() {
-            let _ = handle.handshake(peer).await;
-        }
-    }
-    let _ = tokio::time::timeout(Duration::from_secs(20), handle.bootstrap()).await;
+    let network = Network::start(
+        handle.clone(),
+        messenger.store(),
+        data,
+        bootstrap.to_vec(),
+        kept,
+        ONLINE_PATIENCE,
+    )
+    .await;
     let client = FlinkClient::new_with_blobs(messenger, handle, inbound, Some(blobs))
         .map_err(|_| UiError::Failed)?;
-    if let Err(e) = client.register_mailboxes(now_unix()).await {
-        tracing::warn!(event = "desktop.mailboxes_failed", error = %e);
+    publish_now(&client, &network).await;
+    Ok((client, network))
+}
+
+/// Publishes after a server became reachable. A server enters the routing table a moment after
+/// the connection (libp2p identify), so the first tries can find no holder.
+pub async fn publish_now(client: &FlinkClient<SqlStore>, network: &Network) {
+    for _ in 0..8 {
+        if !network.take_came_online() || publish(client).await {
+            return;
+        }
+        network.publish_again();
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// Creates the mailboxes and publishes prekeys and addresses. True when a server took them.
+async fn publish(client: &FlinkClient<SqlStore>) -> bool {
+    let _ = tokio::time::timeout(Duration::from_secs(5), client.net().bootstrap()).await;
+    let mailboxes = match client.register_mailboxes(now_unix()).await {
+        Ok((own, contact)) => own > 0 && contact > 0,
+        Err(e) => {
+            tracing::warn!(event = "desktop.mailboxes_failed", error = %e);
+            false
+        }
+    };
     if let Err(e) = client.announce(now_unix()).await {
         tracing::warn!(event = "desktop.announce_failed", error = %e);
+        return false;
     }
-    Ok(client)
+    mailboxes
 }
 
 impl Host {
@@ -200,6 +273,10 @@ impl Host {
             downloads,
             bootstrap,
             session: None,
+            updates: UpdateConfig::of_this_app(Computer.installed()),
+            device: Box::new(Computer),
+            kept_server: None,
+            restart: None,
         }
     }
 
@@ -210,8 +287,22 @@ impl Host {
             tokio::select! {
                 job = jobs.recv() => {
                     let Some(job) = job else { return };
-                    let answer = Box::pin(crate::desktop_commands::dispatch(&mut self, &job.cmd, &job.req)).await;
-                    let _ = job.reply.send(answer);
+                    // Transfers run beside the core, so a big file does not stop the chat.
+                    match crate::desktop_commands::transfer(&self, &job.cmd, &job.req).await {
+                        Some(Ok(work)) => {
+                            tokio::spawn(async move { job.reply.send(work.await) });
+                        }
+                        Some(Err(e)) => {
+                            let _ = job.reply.send(Err(e));
+                        }
+                        None => {
+                            let answer = Box::pin(crate::desktop_commands::dispatch(&mut self, &job.cmd, &job.req)).await;
+                            let _ = job.reply.send(answer);
+                        }
+                    }
+                    if let Some(program) = self.restart.take() {
+                        self.start_again(&program).await;
+                    }
                 }
                 _ = tick.tick() => {
                     n = n.wrapping_add(1);
@@ -221,12 +312,67 @@ impl Host {
         }
     }
 
+    /// Closes the account and hands over to the updated program.
+    async fn start_again(&mut self, program: &Path) {
+        // The answer to the UI goes out first.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        self.session = None;
+        self.kept_server = None;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        crate::desktop_update::start_program(program);
+        std::process::exit(0);
+    }
+
+    /// Closes the account: keys and messages leave the memory. The server inside the app goes
+    /// on, so that locking does not cut off the people who use it.
+    pub fn lock(&mut self) -> Result<(), UiError> {
+        if !has_lock(&self.data) {
+            return Err(UiError::NotAllowed);
+        }
+        if let Some(mut s) = self.session.take() {
+            self.kept_server = s.network.take_hosted();
+        }
+        Ok(())
+    }
+
     /// Fetches messages and, now and then, re-announces the device and applies retention.
     pub async fn background(&mut self, n: u32) {
         let Some(s) = self.session.as_mut() else {
             return;
         };
         let now = now_unix();
+        if let Some(online) = s.network.online_change() {
+            s.events.push(UiEventView::Network { online });
+        }
+        if n.is_multiple_of(PUBLISH_EVERY_TICKS)
+            && s.network.is_online()
+            && s.network.take_came_online()
+        {
+            if publish(&s.client).await {
+                s.outbox_at = n;
+                s.outbox_wait = OUTBOX_FIRST_TICKS;
+                s.update.check_soon();
+            } else {
+                s.network.publish_again();
+            }
+        }
+        if n.wrapping_sub(s.outbox_at) < u32::MAX / 2 && s.network.is_online() {
+            match s.client.retry_outbox(now).await {
+                Ok((changed, waiting)) => {
+                    s.events
+                        .extend(changed.iter().map(|c| UiEventView::Delivered {
+                            chat: flink_ui_bridge::hex(c),
+                        }));
+                    s.outbox_wait = if waiting {
+                        s.outbox_wait.saturating_mul(2).min(OUTBOX_LONGEST_TICKS)
+                    } else {
+                        OUTBOX_FIRST_TICKS
+                    };
+                }
+                Err(e) => tracing::warn!(event = "desktop.outbox_failed", error = %e),
+            }
+            s.outbox_at = n.wrapping_add(s.outbox_wait);
+        }
         let events = if n.is_multiple_of(MAILBOX_EVERY_TICKS) {
             s.client.receive(now).await.unwrap_or_else(|e| {
                 tracing::debug!(event = "desktop.receive_failed", error = %e);
@@ -240,12 +386,19 @@ impl Host {
         }
         s.events.extend(events.iter().filter_map(event_view));
         if n.is_multiple_of(ANNOUNCE_EVERY_TICKS) {
-            let _ = s.client.announce(now).await;
+            // Also renews the send tokens at the servers: they forget them after 44 days.
+            let _ = publish(&s.client).await;
             let _ = s.client.sync_sessions(now).await;
+            if let Some(Ok(mut b)) = s.client.blobs().map(|b| b.lock()) {
+                b.expire(now);
+            }
             let _ = s.client.messenger().apply_retention(now).await;
         }
         if n.is_multiple_of(UPDATE_EVERY_TICKS) {
-            crate::desktop_update::check(&s.client, &mut s.update).await;
+            s.update.check_soon();
+        }
+        if crate::desktop_update::background(s).await {
+            s.events.push(UiEventView::Update);
         }
     }
 
@@ -271,27 +424,22 @@ impl Host {
             return Err(UiError::BadRecoveryCode);
         }
         std::fs::create_dir_all(&self.data).map_err(|_| UiError::Failed)?;
-        let pass = (!passphrase.is_empty()).then_some(passphrase);
-        let protection = if pass.is_some() {
-            KeyProtection::KeychainAndPassphrase
+        let key = if passphrase.is_empty() {
+            create_database_key(&self.data, KeyProtection::Keychain, None)
         } else {
-            KeyProtection::Keychain
-        };
-        let key = match create_database_key(&self.data, protection, pass) {
-            // No OS keychain (some Linux desktops): a passphrase alone protects the key.
-            Err(StoreError::KeychainUnavailable) if pass.is_some() => {
-                create_database_key(&self.data, KeyProtection::PassphraseOnly, pass)
-            }
-            other => other,
+            create_lock(&self.data, passphrase)
         }
-        .map_err(|e| {
-            if e == StoreError::KeychainUnavailable {
-                UiError::NotAllowed
-            } else {
-                store_err(e)
-            }
-        })?;
-        let store = SqlStore::open(&self.data.join(DB_FILE), &key).map_err(store_err)?;
+        .map_err(store_err)?;
+        self.new_account(&key, name, recovery).await
+    }
+
+    async fn new_account(
+        &mut self,
+        key: &SecretBytes<32>,
+        name: &str,
+        recovery: Option<&str>,
+    ) -> Result<(), UiError> {
+        let store = SqlStore::open(&self.data.join(DB_FILE), key).map_err(store_err)?;
         let keypair = node_key(&store).await?;
         let peer = keypair.public().to_peer_id().to_string();
         let messenger = match recovery {
@@ -307,11 +455,31 @@ impl Host {
         if self.session.is_some() {
             return Ok(());
         }
-        let key = load_database_key(&self.data, passphrase).map_err(store_err)?;
+        let key = match open_lock(&self.data, passphrase).map_err(store_err)? {
+            Opened::Main(key) => key,
+            Opened::Duress { name } => {
+                return Box::pin(self.wipe(passphrase.unwrap_or_default(), &name)).await;
+            }
+        };
         let store = SqlStore::open(&self.data.join(DB_FILE), &key).map_err(store_err)?;
         let keypair = node_key(&store).await?;
         let messenger = Box::pin(Messenger::load(store)).await?;
+        messenger.seal_old_messages().await?;
         Box::pin(self.start(messenger, keypair)).await
+    }
+
+    /// The duress code was typed: the account is destroyed and an empty one with the same name
+    /// opens. The key goes first; without it everything else is noise already.
+    async fn wipe(&mut self, code: &str, name: &str) -> Result<(), UiError> {
+        self.kept_server = None;
+        let key = replace_after_duress(&self.data, code).map_err(store_err)?;
+        for end in ["", "-wal", "-shm", "-journal"] {
+            let _ = std::fs::remove_file(self.data.join(format!("{DB_FILE}{end}")));
+        }
+        for dir in DATA_DIRS {
+            let _ = std::fs::remove_dir_all(self.data.join(dir));
+        }
+        self.new_account(&key, name, None).await
     }
 
     async fn start(
@@ -319,20 +487,27 @@ impl Host {
         messenger: Messenger<SqlStore>,
         keypair: identity::Keypair,
     ) -> Result<(), UiError> {
-        let client = Box::pin(go_online(messenger, keypair, &self.data, &self.bootstrap)).await?;
-        let mut update = crate::desktop_update::UpdateInfo {
-            state: crate::desktop_update::load_state(client.messenger().store()).await,
-            ..Default::default()
-        };
-        crate::desktop_update::check(&client, &mut update).await;
+        let kept = self.kept_server.take();
+        let (client, network) = Box::pin(go_online(
+            messenger,
+            keypair,
+            &self.data,
+            &self.bootstrap,
+            kept,
+        ))
+        .await?;
+        let update = Updates::load(client.messenger().store(), &self.updates, &self.data).await;
         self.session = Some(Session {
             client,
             invite: None,
             events: Vec::new(),
-            saved: HashMap::new(),
+            saved: SavedFiles::default(),
             calls: HashMap::new(),
             offers: HashMap::new(),
+            network,
             update,
+            outbox_at: 0,
+            outbox_wait: OUTBOX_FIRST_TICKS,
         });
         Ok(())
     }

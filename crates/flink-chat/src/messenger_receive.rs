@@ -369,6 +369,11 @@ impl<S: Store> Messenger<S> {
             return Err(ChatError::NotAllowed);
         }
         let from_invite = self.is_our_invite_token(token).await?;
+        // Dropped without an answer: the sender cannot tell this from being ignored.
+        if !from_invite || self.ui_setting("requests").await? != "1" {
+            tracing::info!(event = "chat.request_dropped", from_invite);
+            return Ok(Vec::new());
+        }
         let name = sanitize_display_name(&invite.display_name);
         let update = accept.mailbox.ok_or(ChatError::Malformed)?;
         let mut device = device;

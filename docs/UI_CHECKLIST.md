@@ -18,18 +18,19 @@ Test names:
 - **browser test**: `scripts/ui_browser_test.mjs`. It runs Chromium against the built web app, served with the production headers.
 - **desktop flow**: `apps/desktop/tests/desktop_flow.rs`. It runs the desktop command layer against relay nodes on localhost.
 - **bridge test**: `crates/flink-ui-bridge/tests/bridge.rs`.
+- **desktop UI test**: `scripts/ui_desktop_test.mjs`. It runs the desktop interface in Chromium against a stand-in core with made-up data (`scripts/test_pages/demo_core.js`).
 - **desktop smoke**: the real Tauri window under Xvfb, driven with xdotool (2026-12-17).
 
 ## Spec section 8: usability
 
 | # | Requirement | Check | Status |
 |---|-------------|-------|--------|
-| 1 | Onboarding in three screens: choose a name, show your QR code, start chatting | auto: browser test "onboarding"; manual: desktop smoke, screenshots of the name and QR screens | PASS |
-| 2 | One primary action per screen | review of every screen in `ui/src/screens`: each has exactly one `primary` button | PASS |
-| 3 | Large targets and text | CSS: buttons at least 48 px high, base font 18 px; checked in the desktop smoke screenshots | PASS |
+| 1 | First start in three steps: name, how to connect, invite a friend (D-060, D-061; the spec had name, QR code, start chatting) | auto: desktop UI test "first start"; browser test "onboarding" | PASS |
+| 2 | One primary action per screen | The first start and dialogs have one. The friends page (accept, invite) and the connection settings have several, by design of D-062 | PARTIAL |
+| 3 | Large targets and text | Base font 16 px, main buttons about 42 px, icon buttons about 38 px (reduced from 18 px and 48 px, D-062); "Big text" gives 20 px and 52 px | PARTIAL |
 | 4 | Big-text option | auto: browser test (setting survives a reload, `big-text` class applied) | PASS |
 | 5 | Plain words ("safety code", not "fingerprint") | review of `ui/i18n/en.json` and `de.json` | PASS |
-| 6 | Advanced settings hidden by default | auto: browser test "advanced settings are hidden until opened"; the desktop passphrase is behind a disclosure | PASS |
+| 6 | Settings stay easy to survey | auto: browser test "settings are split into sections"; passphrase, recovery and server details are folded | PASS |
 | 7 | Human error messages | auto: browser test (network error, wrong passphrase, invalid link are full sentences); every core error code has a sentence in both languages | PASS |
 | 8 | Keyboard support | auto: browser test (Tab reaches the controls, Enter submits); manual: desktop smoke onboarding done with the keyboard only | PASS |
 | 9 | Screen-reader support | auto: every control has a label or name; the status line is `aria-live`; focus moves to each screen's heading. **Not tested** with a real screen reader (NVDA, VoiceOver, Orca) | PARTIAL |
@@ -110,3 +111,22 @@ Found and fixed in this check:
 Still open: calls do not work in the Linux desktop app (OQ-033, refused with a clear message);
 the safety and recovery codes have no QR codes (OQ-048); no unread marker (OQ-049); the invite
 QR code is too dense (OQ-012); file attachment was not tried by hand (OQ-049).
+
+## New interface, 2026-12-22 (D-060 to D-063)
+
+Checked: the desktop UI test (first start in all three ways, unlock, writing and drafts, unread
+marks, undelivered messages, files, links, groups, requests, safety code, search, settings,
+360 px window), the browser test, and screenshots in Chromium and WebKitGTK (dark, light, German,
+small window). The connection commands run against the real core in
+`apps/desktop/tests/desktop_flow.rs` ("setup without configuration": host, invite, chat, restart).
+
+Live check of the real desktop app: two instances on one computer in an invisible session, driven
+with mouse and keyboard and checked by screenshot. Account with passphrase (no keychain there),
+hosting, copying and pasting the invite, request, acceptance and messages both ways worked.
+
+Added the same day (D-066 to D-071), covered by the desktop UI test: password, emergency code, lock
+now, auto-lock, friend request switch, new link, blocked list, previews, older messages, waiting
+messages, updates, and the key holder page up to publishing.
+
+Not checked: two computers in one network, a forwarded port, screen readers, Windows and macOS.
+The items above that name the old screens describe the earlier interface.

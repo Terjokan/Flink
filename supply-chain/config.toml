@@ -56,6 +56,10 @@ criteria = "safe-to-deploy"
 version = "0.3.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.android-native-keyring-store]]
+version = "2.0.0"
+criteria = "safe-to-deploy"
+
 [[exemptions.android_system_properties]]
 version = "0.1.7"
 criteria = "safe-to-deploy"
@@ -2722,6 +2726,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.zeroize_derive]]
 version = "1.5.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.zeroizing-alloc]]
+version = "0.1.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.zerotrie]]

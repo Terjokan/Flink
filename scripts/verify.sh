@@ -30,7 +30,15 @@ step_fmt() { cargo fmt --all --check; }
 # The desktop shell embeds the compiled UI (target/ui-dist) at build time.
 step_clippy() { bash scripts/build_ui.sh && cargo clippy --workspace --all-targets --locked -- -D warnings; }
 step_test() { bash scripts/build_ui.sh && cargo test --workspace --locked; }
-step_deny() { need_tool cargo-deny deny && cargo deny --locked check; }
+# The desktop app has its own lock file and compiler (apps/native/rust-toolchain.toml).
+step_native() {
+    bash scripts/native_patch.sh && (cd apps/native && cargo fmt -p flink-native --check \
+        && cargo clippy --locked --all-targets --no-deps -- -D warnings && cargo test --locked)
+}
+step_deny() {
+    need_tool cargo-deny deny && cargo deny --locked check || return 1
+    bash scripts/native_patch.sh && (cd apps/native && cargo +1.98.1 deny --config deny.toml check)
+}
 step_audit() { need_tool cargo-audit audit && cargo audit; }
 step_vet() { need_tool cargo-vet vet && cargo vet --locked; }
 
@@ -40,7 +48,7 @@ step_geiger() {
     mkdir -p target/reports
     : > target/reports/geiger.txt
     # Report per shipped binary crate (geiger cannot run on the virtual workspace manifest).
-    for m in crates/flink-node/Cargo.toml tools/ceremony/Cargo.toml; do
+    for m in apps/server/Cargo.toml tools/ceremony/Cargo.toml; do
         cargo geiger --manifest-path "$PWD/$m" --output-format Ascii >> target/reports/geiger.txt 2>&1 || true
     done
     grep -q 'Symbols:' target/reports/geiger.txt || { echo "geiger produced no report"; cat target/reports/geiger.txt | tail -20; return 1; }
@@ -49,7 +57,7 @@ step_geiger() {
     # Matches unsafe blocks, functions, impls and traits; comments and doc text are skipped.
     # Only existing directories: a grep error (exit 2) must not count as "no match".
     local dirs=()
-    for d in crates tools sim apps/web/src apps/desktop/src; do [ -d "$d" ] && dirs+=("$d"); done
+    for d in crates tools sim apps/web/src apps/desktop/src apps/server/src apps/native/src apps/android/src; do [ -d "$d" ] && dirs+=("$d"); done
     local hits
     hits=$(grep -R --include='*.rs' -nE '^[^/]*\bunsafe[[:space:]]*(\{|fn\b|impl\b|trait\b|extern\b)' "${dirs[@]}")
     local rc=$?
@@ -82,13 +90,15 @@ step_csp() {
     node scripts/check_csp.mjs || return 1
     need_tool wasm-bindgen wasm-bindgen || return 1
     bash scripts/build_web.sh || return 1
-    node scripts/ui_browser_test.mjs
+    node scripts/ui_browser_test.mjs || return 1
+    node scripts/ui_desktop_test.mjs
 }
 step_test_keys() { bash scripts/check_release_keys.sh; }
 
 run_step "cargo fmt --check" step_fmt
 run_step "cargo clippy -D warnings" step_clippy
 run_step "cargo test" step_test
+run_step "native desktop app" step_native
 run_step "cargo deny" step_deny
 run_step "cargo audit" step_audit
 run_step "cargo vet" step_vet

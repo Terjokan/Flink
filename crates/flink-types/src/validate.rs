@@ -4,11 +4,11 @@ use crate::limits::{
     MAX_BOOTSTRAP_NODES, MAX_CALL_PARTICIPANTS, MAX_CHAT_CONTENT, MAX_CHUNK_CIPHERTEXT, MAX_CHUNKS,
     MAX_DELETE_IDS, MAX_DISPLAY_NAME, MAX_FETCH_ENVELOPES, MAX_FILE_NAME, MAX_FILE_SIZE, MAX_FRAME,
     MAX_GROUP_DEVICES, MAX_GROUP_MEMBERS, MAX_GROUP_TITLE, MAX_HOLDERS, MAX_INVITE,
-    MAX_MAILBOX_RESPONSE, MAX_MANIFEST, MAX_MASTER_SIGNATURES, MAX_MASTER_SIGNED, MAX_MIME,
-    MAX_MIRRORS, MAX_NONCE, MAX_POW_NONCE, MAX_PROOF, MAX_RECEIPT_IDS, MAX_REGISTRY_VALUE,
-    MAX_RELAY_HOSTS, MAX_SDP, MAX_SEALED, MAX_SHORT_STRING, MAX_SIGNAL_MESSAGE, MAX_SIGNED_BODY,
-    MAX_SIGNED_OBJECT, MAX_TEXT, MAX_TOKEN_UPDATES, MAX_TURN_SERVERS, MAX_URL_LEN, MAX_URLS,
-    MAX_WITNESSES, ML_DSA_65_PUBLIC_LEN, ML_DSA_65_SIGNATURE_LEN, NAME_MAX,
+    MAX_KEPT_ROTATIONS, MAX_MAILBOX_RESPONSE, MAX_MANIFEST, MAX_MASTER_SIGNATURES,
+    MAX_MASTER_SIGNED, MAX_MIME, MAX_MIRRORS, MAX_NONCE, MAX_POW_NONCE, MAX_PROOF, MAX_RECEIPT_IDS,
+    MAX_REGISTRY_VALUE, MAX_RELAY_HOSTS, MAX_SDP, MAX_SEALED, MAX_SHORT_STRING, MAX_SIGNAL_MESSAGE,
+    MAX_SIGNED_BODY, MAX_SIGNED_OBJECT, MAX_TEXT, MAX_TOKEN_UPDATES, MAX_TURN_SERVERS, MAX_URL_LEN,
+    MAX_URLS, MAX_WITNESSES, ML_DSA_65_PUBLIC_LEN, ML_DSA_65_SIGNATURE_LEN, NAME_MAX,
     SIGNAL_IDENTITY_KEY_LEN, X25519_PUBLIC_LEN,
 };
 use crate::pb::call_signal::Kind;
@@ -335,7 +335,41 @@ impl Validate for pb::MasterRotation {
     const MAX_ENCODED: usize =
         MASTER_SET_SIZE * (ED25519_PUBLIC_LEN + ML_DSA_65_PUBLIC_LEN + 16) + 64;
     fn validate(&self) -> Result<(), WireError> {
+        if !self.current_manifest.is_empty() {
+            exact("current_manifest", &self.current_manifest, HASH_LEN)?;
+        }
         check_master_set(required("next", self.next.as_ref())?)
+    }
+}
+
+impl Validate for pb::MasterKeyRenewal {
+    const MAX_ENCODED: usize = ED25519_PUBLIC_LEN
+        + ML_DSA_65_PUBLIC_LEN
+        + 2 * (ED25519_SIGNATURE_LEN + ML_DSA_65_SIGNATURE_LEN)
+        + 128;
+    fn validate(&self) -> Result<(), WireError> {
+        check_hybrid_key(required("next_key", self.next_key.as_ref())?)?;
+        self.by_old.as_ref().map_or(Ok(()), check_hybrid_sig)?;
+        check_hybrid_sig(required("by_new", self.by_new.as_ref())?)
+    }
+}
+
+impl Validate for pb::KeyChangeDraft {
+    const MAX_ENCODED: usize = MASTER_SET_SIZE
+        * (<pb::MasterKeyRenewal as Validate>::MAX_ENCODED
+            + <pb::MasterSignature as Validate>::MAX_ENCODED
+            + 16)
+        + MAX_MASTER_SIGNED;
+    fn validate(&self) -> Result<(), WireError> {
+        max_len(
+            "newest_manifest",
+            self.newest_manifest.len(),
+            MAX_MASTER_SIGNED,
+        )?;
+        max_len("renewals", self.renewals.len(), MASTER_SET_SIZE)?;
+        max_len("signatures", self.signatures.len(), MASTER_SET_SIZE)?;
+        self.renewals.iter().try_for_each(Validate::validate)?;
+        self.signatures.iter().try_for_each(Validate::validate)
     }
 }
 
@@ -775,8 +809,15 @@ impl Validate for pb::OwnDevices {
 }
 
 impl Validate for pb::UpdateStateRecord {
-    const MAX_ENCODED: usize = MAX_MASTER_SIGNED * 2;
+    const MAX_ENCODED: usize = MAX_MASTER_SIGNED * 5;
     fn validate(&self) -> Result<(), WireError> {
+        max_len("rotations", self.rotations.len(), MAX_KEPT_ROTATIONS)?;
+        for r in &self.rotations {
+            max_len("rotation", r.len(), MAX_FRAME)?;
+        }
+        if !self.carried_manifest.is_empty() {
+            exact("carried_manifest", &self.carried_manifest, HASH_LEN)?;
+        }
         check_master_set(required("master_set", self.master_set.as_ref())?)?;
         max_len("newest_signed", self.newest_signed.len(), MAX_MASTER_SIGNED)
     }
@@ -791,6 +832,29 @@ impl Validate for pb::StoredMessage {
             exact("sender_account", &self.sender_account, HASH_LEN)?;
         }
         max_len("text", self.text.len(), MAX_TEXT)?;
+        max_len("sealed", self.sealed.len(), 96 * 1024)?;
         self.file.as_ref().map_or(Ok(()), check_file_manifest)
+    }
+}
+
+impl Validate for pb::OutboxRecord {
+    const MAX_ENCODED: usize = MAX_FRAME + 1024;
+    fn validate(&self) -> Result<(), WireError> {
+        exact("mailbox_id", &self.mailbox_id, HASH_LEN)?;
+        max_len("peer_id", self.peer_id.len(), MAX_SHORT_STRING)?;
+        max_len("frame", self.frame.len(), MAX_FRAME)
+    }
+}
+
+impl Validate for pb::HeldMailbox {
+    const MAX_ENCODED: usize = 256 * 1024;
+    fn validate(&self) -> Result<(), WireError> {
+        let c = required("create", self.create.as_ref())?;
+        exact("mailbox_id", &c.mailbox_id, HASH_LEN)?;
+        check_hybrid_key(required("owner_key", c.owner_key.as_ref())?)?;
+        max_len("tokens", self.tokens.len(), 4096)?;
+        self.tokens
+            .iter()
+            .try_for_each(|t| exact("hash", &t.hash, HASH_LEN))
     }
 }

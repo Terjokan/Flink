@@ -50,10 +50,10 @@ impl Net {
 
     fn join(&mut self, m: &Messenger<SqlStore>) {
         self.holder
-            .create(&m.mailbox().create_request(0, 4, false))
+            .create(&m.mailbox().create_request(0, 4, false), 0)
             .unwrap();
         self.holder
-            .create(&m.contact_mailbox().create_request(0, 4, true))
+            .create(&m.contact_mailbox().create_request(0, 4, true), 0)
             .unwrap();
         self.dht
             .insert(m.prekey_record_key(), m.published_prekeys().clone());

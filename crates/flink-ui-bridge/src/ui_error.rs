@@ -10,6 +10,22 @@ pub enum UiError {
     TooLarge,
     NotFound,
     BadRecoveryCode,
+    /// This computer has no keychain, so the account needs a passphrase.
+    PassphraseNeeded,
+    /// Not a server address.
+    BadServer,
+    /// The server did not answer.
+    ServerUnreachable,
+    /// The invited person's keys are not in our network.
+    ContactUnreachable,
+    /// Passwords and emergency codes need more characters.
+    ShortPassword,
+    /// The password and the emergency code must differ.
+    CodeInUse,
+    /// Not an update draft, or one that is older than what is published.
+    BadUpdate,
+    /// This key is not one of the nine in this build.
+    KeyNotInSet,
     Failed,
 }
 
@@ -23,6 +39,14 @@ impl UiError {
             Self::TooLarge => "too_large",
             Self::NotFound => "not_found",
             Self::BadRecoveryCode => "bad_recovery_code",
+            Self::PassphraseNeeded => "passphrase_needed",
+            Self::BadServer => "bad_server",
+            Self::ServerUnreachable => "server_unreachable",
+            Self::ContactUnreachable => "contact_unreachable",
+            Self::ShortPassword => "short_password",
+            Self::CodeInUse => "code_in_use",
+            Self::BadUpdate => "bad_update",
+            Self::KeyNotInSet => "key_not_in_set",
             Self::Failed => "failed",
         }
     }
